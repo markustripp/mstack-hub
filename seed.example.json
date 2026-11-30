@@ -1,0 +1,102 @@
+{
+  "apps": [
+    {
+      "slug": "headcode-www",
+      "name": "Headcode CMS (headcodecms.com)",
+      "tagline": "Company website & articles CMS",
+      "kind": "mcp",
+      "visibility": "public",
+      "status": "live",
+      "url": "https://headcodecms.com",
+      "health_url": "https://api.headcodecms.com/health",
+      "mcp_resource": "https://api.headcodecms.com/mcp",
+      "repo_url": "https://github.com/headcodecms/headcodecms",
+      "usage_md": "# Headcode CMS (headcodecms.com)\n\nManage pages, articles, and media for `headcodecms.com` directly from your AI client.\n\n## Example prompts\n- \"List all published articles and show which ones have drafts.\"\n- \"Create a draft article about mstack-hub and give me the preview link.\"\n- \"Publish my draft changes and verify the live site.\"",
+      "roles": ["viewer", "editor", "admin"],
+      "tags": ["cms", "marketing", "mstack"]
+    },
+    {
+      "slug": "headcode-demo",
+      "name": "Headcode v4 Public Demo",
+      "tagline": "Public read-only Headcode CMS v4 showcase",
+      "kind": "mcp",
+      "visibility": "public",
+      "status": "live",
+      "url": "https://v4.headcodecms.com",
+      "health_url": "https://v4-api.headcodecms.com/health",
+      "mcp_resource": "https://v4-api.headcodecms.com/mcp",
+      "repo_url": "https://github.com/headcodecms/headcodecms",
+      "usage_md": "# Headcode v4 Public Demo\n\nLive showcase at `v4.headcodecms.com` (`v4-api.headcodecms.com/mcp`).\n\n## Example prompts\n- \"Inspect the schema and list all entries on the demo site.\"\n- \"Check if there are any unpublished draft changes.\"",
+      "roles": ["viewer", "editor", "admin"],
+      "tags": ["cms", "demo", "mstack"]
+    },
+    {
+      "slug": "openobserve",
+      "name": "OpenObserve Logs",
+      "tagline": "Structured JSON logs & telemetry for the mstack cluster",
+      "kind": "webapp",
+      "visibility": "public",
+      "status": "live",
+      "url": "https://logs.headcodecms.com",
+      "health_url": "https://logs.headcodecms.com/healthz",
+      "mcp_resource": "",
+      "repo_url": "https://github.com/markustripp/mstack",
+      "usage_md": "# OpenObserve Logs\n\nInspect structured JSON logs shipped by Vector from `auth`, `headcode`, `headcode-www`, and `mstack-hub`.",
+      "roles": ["viewer", "admin"],
+      "tags": ["ops", "observability"]
+    },
+    {
+      "slug": "shopify",
+      "name": "Shopify Store",
+      "tagline": "External e-commerce storefront & order catalog (delegated Shopify OAuth)",
+      "kind": "external-mcp",
+      "visibility": "public",
+      "status": "live",
+      "url": "https://shopify.dev/mcp",
+      "health_url": "",
+      "mcp_resource": "",
+      "repo_url": "",
+      "usage_md": "# Shopify (External SaaS MCP)\n\nConnect directly with your Shopify account via delegated OAuth — `mstack-hub` lists it for discovery and onboarding without proxying traffic.",
+      "roles": ["external"],
+      "tags": ["commerce", "external"]
+    },
+    {
+      "slug": "hubspot",
+      "name": "HubSpot CRM",
+      "tagline": "External CRM & marketing contacts (delegated HubSpot OAuth)",
+      "kind": "external-mcp",
+      "visibility": "public",
+      "status": "live",
+      "url": "https://mcp.hubspot.com",
+      "health_url": "",
+      "mcp_resource": "",
+      "repo_url": "",
+      "usage_md": "# HubSpot CRM (External SaaS MCP)\n\nConnect directly with your HubSpot account via delegated OAuth.",
+      "roles": ["external"],
+      "tags": ["crm", "marketing", "external"]
+    }
+  ],
+  "bundles": [
+    {
+      "slug": "marketing",
+      "name": "Marketing",
+      "description": "Content editing on headcodecms.com plus CRM and commerce tools",
+      "apps": [
+        { "app_slug": "headcode-www", "role": "editor" },
+        { "app_slug": "headcode-demo", "role": "viewer" },
+        { "app_slug": "hubspot", "role": "external" },
+        { "app_slug": "shopify", "role": "external" }
+      ]
+    },
+    {
+      "slug": "engineering",
+      "name": "Engineering & Ops",
+      "description": "Full access to internal mstack services and observability",
+      "apps": [
+        { "app_slug": "headcode-www", "role": "admin" },
+        { "app_slug": "headcode-demo", "role": "admin" },
+        { "app_slug": "openobserve", "role": "admin" }
+      ]
+    }
+  ]
+}

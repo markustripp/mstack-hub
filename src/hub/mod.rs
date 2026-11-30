@@ -1,0 +1,2200 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+    sync::Arc,
+};
+
+use ::http::request::Parts;
+use anyhow::Result;
+use chrono::{Duration, Utc};
+use rmcp::{
+    ErrorData, RoleServer, ServerHandler,
+    handler::server::{
+        common::Extension,
+        skill_catalog::SkillCatalog,
+        wrapper::{Json, Parameters},
+    },
+    model::*,
+    service::RequestContext,
+    tool, tool_handler, tool_router,
+};
+use serde_json::json;
+use turso::Connection;
+use uuid::Uuid;
+
+use crate::hub::types::*;
+use crate::kit::{
+    auth::{self, Caller},
+    db::{self, Db},
+    events,
+    mcp::{internal, refused},
+    members::{self, MemberUpdate, Role},
+};
+
+pub mod http;
+pub mod types;
+
+pub const MIGRATION_SQL: &str = "
+CREATE TABLE IF NOT EXISTS apps (
+    slug TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    tagline TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL CHECK (kind IN ('mcp', 'webapp', 'claude-app', 'external-mcp')),
+    visibility TEXT NOT NULL CHECK (visibility IN ('private', 'public')),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'live', 'deprecated')),
+    url TEXT NOT NULL DEFAULT '',
+    health_url TEXT NOT NULL DEFAULT '',
+    mcp_resource TEXT NOT NULL DEFAULT '',
+    repo_url TEXT NOT NULL DEFAULT '',
+    usage_md TEXT NOT NULL DEFAULT '',
+    roles_json TEXT NOT NULL DEFAULT '[]',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    owner_sub TEXT NOT NULL DEFAULT '',
+    health_status TEXT NOT NULL DEFAULT 'unknown',
+    health_checked_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_apps_visibility ON apps (visibility, status);
+CREATE INDEX IF NOT EXISTS idx_apps_mcp_resource ON apps (mcp_resource);
+
+CREATE TABLE IF NOT EXISTS bundles (
+    slug TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bundle_apps (
+    bundle_slug TEXT NOT NULL,
+    app_slug TEXT NOT NULL,
+    role TEXT NOT NULL,
+    PRIMARY KEY (bundle_slug, app_slug)
+);
+
+CREATE TABLE IF NOT EXISTS user_bundles (
+    iss TEXT NOT NULL,
+    sub TEXT NOT NULL,
+    bundle_slug TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (iss, sub, bundle_slug)
+);
+CREATE INDEX IF NOT EXISTS idx_user_bundles_user ON user_bundles (iss, sub);
+
+CREATE TABLE IF NOT EXISTS grants (
+    iss TEXT NOT NULL,
+    sub TEXT NOT NULL,
+    app_slug TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT '',
+    effect TEXT NOT NULL CHECK (effect IN ('allow', 'deny')),
+    label TEXT NOT NULL DEFAULT '',
+    expires_at TEXT,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    PRIMARY KEY (iss, sub, app_slug)
+);
+CREATE INDEX IF NOT EXISTS idx_grants_user ON grants (iss, sub);
+
+CREATE TABLE IF NOT EXISTS access_requests (
+    id TEXT PRIMARY KEY,
+    iss TEXT NOT NULL,
+    sub TEXT NOT NULL,
+    requester_label TEXT NOT NULL DEFAULT '',
+    app_slug TEXT NOT NULL,
+    requested_role TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied')),
+    resolved_by TEXT,
+    resolved_at TEXT,
+    resolution_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_access_requests_status ON access_requests (status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS invite_bundles (
+    invite_id TEXT NOT NULL,
+    bundle_slug TEXT NOT NULL,
+    PRIMARY KEY (invite_id, bundle_slug)
+);
+";
+
+const VALID_KINDS: [&str; 4] = ["mcp", "webapp", "claude-app", "external-mcp"];
+const VALID_VISIBILITIES: [&str; 2] = ["private", "public"];
+const VALID_STATUSES: [&str; 3] = ["draft", "live", "deprecated"];
+
+#[derive(Clone)]
+pub struct Hub {
+    pub db: Db,
+    pub base_url: String,
+    pub data_dir: PathBuf,
+    pub internal_secret: String,
+    pub skills: Option<Arc<SkillCatalog>>,
+}
+
+struct Access<'a> {
+    caller: &'a Caller,
+    role: Option<Role>,
+}
+
+impl Access<'_> {
+    fn require(&self, role: Role, action: &str) -> Result<(), ErrorData> {
+        if self.role >= Some(role) {
+            return Ok(());
+        }
+        let who = match role {
+            Role::Editor => "hub members",
+            Role::Admin => "hub admins",
+        };
+        Err(refused(format!(
+            "Only {who} can {action}. Redeem a one-time invite token via invite_redeem."
+        )))
+    }
+
+    fn is_admin(&self) -> bool {
+        self.role == Some(Role::Admin)
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for Hub {
+    fn get_info(&self) -> ServerConfig {
+        let caps = if self.skills.is_some() {
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_skills_with_directory_read()
+                .build()
+        } else {
+            ServerCapabilities::builder().enable_tools().build()
+        };
+        ServerConfig::new(caps)
+            .with_server_info(Implementation::new("mstack-hub", env!("CARGO_PKG_VERSION")))
+            .with_instructions(
+                "mstack Hub: single-tenant internal app catalog, role bundles, zero-PII onboarding, \
+                 and access requests for your company's MCP services, web apps, Claude apps, and \
+                 external SaaS MCPs. Read the shipped MCP skills (catalog, access, builder). \
+                 New users start by calling invite_redeem with their one-time invite token, \
+                 then call my_setup or apps_list.",
+            )
+    }
+
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        Ok(self
+            .skills
+            .as_ref()
+            .map_or_else(ListSkillsResult::default, |s| s.list_skills()))
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        self.skills
+            .as_ref()
+            .ok_or_else(|| ErrorData::resource_not_found(request.uri.clone(), None))?
+            .get_skill(&request.uri)
+    }
+
+    async fn read_resource_directory(
+        &self,
+        request: ReadResourceDirectoryRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceDirectoryResult, ErrorData> {
+        self.skills
+            .as_ref()
+            .ok_or_else(|| ErrorData::resource_not_found(request.uri.clone(), None))?
+            .read_resource_directory(&request.uri)
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let items = self
+            .skills
+            .as_ref()
+            .map_or_else(Vec::new, |s| s.resources());
+        Ok(ListResourcesResult::with_all_items(items))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.skills
+            .as_ref()
+            .and_then(|s| s.read_resource(&request.uri))
+            .map(Into::into)
+            .ok_or_else(|| ErrorData::resource_not_found(request.uri, None))
+    }
+}
+
+#[tool_router]
+impl Hub {
+    #[tool(
+        description = "List all public company apps plus your own private drafts, including live health status and your effective role for each app.",
+        annotations(read_only_hint = true)
+    )]
+    async fn apps_list(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<AppsListParams>,
+    ) -> Result<Json<AppsList>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "list apps")?;
+        let conn = self.db.connect().map_err(internal)?;
+        let records = load_all_apps(&conn).await.map_err(internal)?;
+        let role_map = effective_roles_for_user(&conn, &access.caller.iss, &access.caller.sub)
+            .await
+            .map_err(internal)?;
+
+        let vis_filter = params.visibility.as_deref().map(str::trim);
+        let kind_filter = params.kind.as_deref().map(str::trim);
+        let tag_filter = params.tag.as_deref().map(|t| t.trim().to_ascii_lowercase());
+
+        let mut apps = Vec::new();
+        for app in records {
+            let visible = app.visibility == "public"
+                || app.owner_sub == access.caller.sub
+                || access.is_admin();
+            if !visible {
+                continue;
+            }
+            if let Some(v) = vis_filter
+                && !v.is_empty()
+                && app.visibility != v
+            {
+                continue;
+            }
+            if let Some(k) = kind_filter
+                && !k.is_empty()
+                && app.kind != k
+            {
+                continue;
+            }
+            if let Some(ref tag) = tag_filter
+                && !tag.is_empty()
+                && !app.tags.iter().any(|t| t.to_ascii_lowercase() == *tag)
+            {
+                continue;
+            }
+            let my_role = role_map.get(&app.slug).cloned();
+            let has_access = my_role.is_some()
+                || (app.visibility == "private" && app.owner_sub == access.caller.sub);
+            apps.push(AppSummary {
+                slug: app.slug,
+                name: app.name,
+                tagline: app.tagline,
+                kind: app.kind,
+                visibility: app.visibility,
+                status: app.status,
+                url: app.url,
+                mcp_resource: app.mcp_resource,
+                roles: app.roles,
+                tags: app.tags,
+                owner_sub: app.owner_sub,
+                health_status: app.health_status,
+                health_checked_at: app.health_checked_at,
+                my_role,
+                has_access,
+            });
+        }
+        Ok(Json(AppsList { apps }))
+    }
+
+    #[tool(
+        description = "Get full details for one app: usage_md documentation, roles, live health, your effective role, and ready-to-copy MCP install commands.",
+        annotations(read_only_hint = true)
+    )]
+    async fn app_get(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<SlugParams>,
+    ) -> Result<Json<AppDetail>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "view apps")?;
+        let conn = self.db.connect().map_err(internal)?;
+        let Some(mut app) = load_app(&conn, &params.slug).await.map_err(internal)? else {
+            return Err(refused(format!("App '{}' not found.", params.slug)));
+        };
+        if app.visibility == "private" && app.owner_sub != access.caller.sub && !access.is_admin() {
+            return Err(refused(format!("App '{}' not found.", params.slug)));
+        }
+        let my_role = effective_role(&conn, &access.caller.iss, &access.caller.sub, &app.slug)
+            .await
+            .map_err(internal)?;
+        app.has_access = my_role.is_some()
+            || (app.visibility == "private" && app.owner_sub == access.caller.sub);
+        app.my_role = my_role;
+        let install_commands = build_install_commands(&app);
+        Ok(Json(AppDetail {
+            app,
+            install_commands,
+        }))
+    }
+
+    #[tool(
+        description = "Create or update an app in the catalog. Members can create/update their own private drafts; admins can create or update any app including public apps."
+    )]
+    async fn app_upsert(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<AppUpsertParams>,
+    ) -> Result<Json<AppRecord>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "register apps")?;
+
+        let slug = validate_slug(&params.slug)?;
+        let name = params.name.trim().to_string();
+        if name.is_empty() {
+            return Err(refused("App name cannot be empty."));
+        }
+        if !VALID_KINDS.contains(&params.kind.as_str()) {
+            return Err(refused(format!(
+                "Invalid kind '{}'. Use one of: {}.",
+                params.kind,
+                VALID_KINDS.join(", ")
+            )));
+        }
+
+        let conn = self.db.connect().map_err(internal)?;
+        let existing = load_app(&conn, &slug).await.map_err(internal)?;
+
+        if let Some(ref ex) = existing
+            && !access.is_admin()
+            && (ex.visibility != "private" || ex.owner_sub != access.caller.sub)
+        {
+            return Err(refused(
+                "Only hub admins can edit public apps or another user's private draft.",
+            ));
+        }
+
+        let visibility = match params.visibility.as_deref() {
+            Some(v) => {
+                if !VALID_VISIBILITIES.contains(&v) {
+                    return Err(refused("Visibility must be 'private' or 'public'."));
+                }
+                if v == "public" && !access.is_admin() {
+                    return Err(refused(
+                        "Only hub admins can publish apps as 'public'. Save as 'private' first and ask an admin to publish it.",
+                    ));
+                }
+                v.to_string()
+            }
+            None => existing
+                .as_ref()
+                .map(|e| e.visibility.clone())
+                .unwrap_or_else(|| "private".into()),
+        };
+
+        let status = match params.status.as_deref() {
+            Some(s) => {
+                if !VALID_STATUSES.contains(&s) {
+                    return Err(refused("Status must be 'draft', 'live', or 'deprecated'."));
+                }
+                s.to_string()
+            }
+            None => existing
+                .as_ref()
+                .map(|e| e.status.clone())
+                .unwrap_or_else(|| {
+                    if visibility == "public" {
+                        "live".into()
+                    } else {
+                        "draft".into()
+                    }
+                }),
+        };
+
+        let roles = normalize_list(params.roles);
+        let tags = normalize_list(params.tags);
+        let roles_json = serde_json::to_string(&roles).map_err(internal)?;
+        let tags_json = serde_json::to_string(&tags).map_err(internal)?;
+        let owner_sub = existing
+            .as_ref()
+            .map(|e| e.owner_sub.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| access.caller.sub.clone());
+        let now = Utc::now().to_rfc3339();
+        let created_at = existing
+            .as_ref()
+            .map(|e| e.created_at.clone())
+            .unwrap_or_else(|| now.clone());
+
+        let mcp_resource = params.mcp_resource.trim().trim_end_matches('/').to_string();
+        let url = params.url.trim().to_string();
+        let health_url = params.health_url.trim().to_string();
+        let repo_url = params.repo_url.trim().to_string();
+        let tagline = params.tagline.trim().to_string();
+
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "INSERT INTO apps (
+                    slug, name, tagline, kind, visibility, status, url, health_url,
+                    mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub,
+                    created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 ON CONFLICT (slug) DO UPDATE SET
+                    name = excluded.name,
+                    tagline = excluded.tagline,
+                    kind = excluded.kind,
+                    visibility = excluded.visibility,
+                    status = excluded.status,
+                    url = excluded.url,
+                    health_url = excluded.health_url,
+                    mcp_resource = excluded.mcp_resource,
+                    repo_url = excluded.repo_url,
+                    usage_md = excluded.usage_md,
+                    roles_json = excluded.roles_json,
+                    tags_json = excluded.tags_json,
+                    updated_at = excluded.updated_at",
+                (
+                    slug.as_str(),
+                    name.as_str(),
+                    tagline.as_str(),
+                    params.kind.as_str(),
+                    visibility.as_str(),
+                    status.as_str(),
+                    url.as_str(),
+                    health_url.as_str(),
+                    mcp_resource.as_str(),
+                    repo_url.as_str(),
+                    params.usage_md.as_str(),
+                    roles_json.as_str(),
+                    tags_json.as_str(),
+                    owner_sub.as_str(),
+                    created_at.as_str(),
+                    now.as_str(),
+                ),
+            )
+            .await
+            .map_err(internal)?;
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "app_upsert",
+                json!({ "slug": slug, "kind": params.kind, "visibility": visibility, "status": status }),
+            )
+            .await
+            .map_err(internal)?;
+            events::emit(
+                &conn,
+                &self.base_url,
+                "hub.app.upserted",
+                Some(&access.caller.sub),
+                json!({ "slug": slug, "kind": params.kind, "visibility": visibility, "status": status }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+
+        let mut app = load_app(&conn, &slug)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| internal("app disappeared after upsert"))?;
+        let my_role = effective_role(&conn, &access.caller.iss, &access.caller.sub, &app.slug)
+            .await
+            .map_err(internal)?;
+        app.has_access = my_role.is_some()
+            || (app.visibility == "private" && app.owner_sub == access.caller.sub);
+        app.my_role = my_role;
+        Ok(Json(app))
+    }
+
+    #[tool(
+        description = "Promote a private draft app to company-wide public visibility (or change visibility/status). Admin only."
+    )]
+    async fn app_publish(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<AppPublishParams>,
+    ) -> Result<Json<AppRecord>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "publish or change app visibility")?;
+
+        if !VALID_VISIBILITIES.contains(&params.visibility.as_str()) {
+            return Err(refused("Visibility must be 'private' or 'public'."));
+        }
+        if let Some(ref s) = params.status
+            && !VALID_STATUSES.contains(&s.as_str())
+        {
+            return Err(refused("Status must be 'draft', 'live', or 'deprecated'."));
+        }
+
+        let conn = self.db.connect().map_err(internal)?;
+        let Some(existing) = load_app(&conn, &params.slug).await.map_err(internal)? else {
+            return Err(refused(format!("App '{}' not found.", params.slug)));
+        };
+        let next_status = params.status.unwrap_or_else(|| {
+            if params.visibility == "public" && existing.status == "draft" {
+                "live".into()
+            } else {
+                existing.status.clone()
+            }
+        });
+        let now = Utc::now().to_rfc3339();
+
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "UPDATE apps SET visibility = ?1, status = ?2, updated_at = ?3 WHERE slug = ?4",
+                (
+                    params.visibility.as_str(),
+                    next_status.as_str(),
+                    now.as_str(),
+                    params.slug.as_str(),
+                ),
+            )
+            .await
+            .map_err(internal)?;
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "app_publish",
+                json!({ "slug": params.slug, "visibility": params.visibility, "status": next_status }),
+            )
+            .await
+            .map_err(internal)?;
+            events::emit(
+                &conn,
+                &self.base_url,
+                "hub.app.published",
+                Some(&access.caller.sub),
+                json!({ "slug": params.slug, "visibility": params.visibility, "status": next_status }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+
+        let mut app = load_app(&conn, &params.slug)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| internal("app disappeared after publish"))?;
+        let my_role = effective_role(&conn, &access.caller.iss, &access.caller.sub, &app.slug)
+            .await
+            .map_err(internal)?;
+        app.has_access = my_role.is_some()
+            || (app.visibility == "private" && app.owner_sub == access.caller.sub);
+        app.my_role = my_role;
+        Ok(Json(app))
+    }
+
+    #[tool(
+        description = "Delete an app and its bundle/grant mappings. Members can delete their own private drafts; admins can delete any app."
+    )]
+    async fn app_delete(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<SlugParams>,
+    ) -> Result<Json<OkResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "delete apps")?;
+
+        let conn = self.db.connect().map_err(internal)?;
+        let Some(existing) = load_app(&conn, &params.slug).await.map_err(internal)? else {
+            return Err(refused(format!("App '{}' not found.", params.slug)));
+        };
+        if !access.is_admin()
+            && (existing.visibility != "private" || existing.owner_sub != access.caller.sub)
+        {
+            return Err(refused("Only hub admins can delete public apps."));
+        }
+
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "DELETE FROM bundle_apps WHERE app_slug = ?1",
+                [params.slug.as_str()],
+            )
+            .await
+            .map_err(internal)?;
+            conn.execute(
+                "DELETE FROM grants WHERE app_slug = ?1",
+                [params.slug.as_str()],
+            )
+            .await
+            .map_err(internal)?;
+            conn.execute("DELETE FROM apps WHERE slug = ?1", [params.slug.as_str()])
+                .await
+                .map_err(internal)?;
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "app_delete",
+                json!({ "slug": params.slug }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+
+        Ok(Json(OkResult { ok: true }))
+    }
+
+    #[tool(
+        description = "Return your personalized setup: your bundles, every app you have access to with ready-to-copy MCP setup commands for Claude Code, Codex, OpenCode, and Claude Desktop, plus public apps you can request access to.",
+        annotations(read_only_hint = true)
+    )]
+    async fn my_setup(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<MySetupResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "view your setup")?;
+        let conn = self.db.connect().map_err(internal)?;
+
+        let bundles = list_user_bundles(&conn, &access.caller.iss, &access.caller.sub)
+            .await
+            .map_err(internal)?;
+        let role_map = effective_roles_for_user(&conn, &access.caller.iss, &access.caller.sub)
+            .await
+            .map_err(internal)?;
+        let apps = load_all_apps(&conn).await.map_err(internal)?;
+
+        let mut accessible_apps = Vec::new();
+        let mut requestable_apps = Vec::new();
+
+        for app in apps {
+            if app.status == "deprecated" {
+                continue;
+            }
+            let visible = app.visibility == "public" || app.owner_sub == access.caller.sub;
+            if !visible {
+                continue;
+            }
+            let my_role = role_map.get(&app.slug).cloned();
+            let has_access = my_role.is_some()
+                || (app.visibility == "private" && app.owner_sub == access.caller.sub);
+            if has_access {
+                let install_commands = build_install_commands(&app);
+                accessible_apps.push(SetupEntry {
+                    slug: app.slug,
+                    name: app.name,
+                    kind: app.kind,
+                    role: my_role,
+                    url: app.url,
+                    install_commands,
+                });
+            } else if app.visibility == "public" {
+                requestable_apps.push(app.slug);
+            }
+        }
+
+        Ok(Json(MySetupResult {
+            sub: access.caller.sub.clone(),
+            hub_role: access.role.map(|r| r.as_str().into()),
+            bundles,
+            accessible_apps,
+            requestable_apps,
+        }))
+    }
+
+    #[tool(
+        description = "Generate a guided starter prompt to build a new internal MCP service (mstack Rust), Next.js Web App, or Claude Desktop App (@ui-sdk/web). Optionally pre-registers a private draft in the catalog."
+    )]
+    async fn create_app_prompt(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<CreateAppPromptParams>,
+    ) -> Result<Json<CreateAppPromptResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "generate app starter prompts")?;
+
+        if !matches!(params.kind.as_str(), "mcp" | "webapp" | "claude-app") {
+            return Err(refused("kind must be 'mcp', 'webapp', or 'claude-app'."));
+        }
+        let name = params.name.trim();
+        if name.is_empty() {
+            return Err(refused("name cannot be empty."));
+        }
+        let slug = slugify(name);
+        if slug.is_empty() {
+            return Err(refused("name must contain at least one letter or digit."));
+        }
+
+        let mut registered_draft = false;
+        if params.register_draft {
+            let conn = self.db.connect().map_err(internal)?;
+            let exists = load_app(&conn, &slug).await.map_err(internal)?.is_some();
+            if !exists {
+                let now = Utc::now().to_rfc3339();
+                let default_roles = if params.kind == "mcp" {
+                    r#"["viewer","editor","admin"]"#
+                } else {
+                    r#"["viewer","editor"]"#
+                };
+                conn.execute(
+                    "INSERT INTO apps (
+                        slug, name, tagline, kind, visibility, status, url, health_url,
+                        mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub,
+                        created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, 'private', 'draft', '', '', '', '', '', ?5, '[]', ?6, ?7, ?7)",
+                    (
+                        slug.as_str(),
+                        name,
+                        params.description.trim(),
+                        params.kind.as_str(),
+                        default_roles,
+                        access.caller.sub.as_str(),
+                        now.as_str(),
+                    ),
+                )
+                .await
+                .map_err(internal)?;
+                registered_draft = true;
+            }
+        }
+
+        let prompt = build_starter_prompt(
+            &params.kind,
+            name,
+            &slug,
+            params.description.trim(),
+            &self.base_url,
+        );
+        Ok(Json(CreateAppPromptResult {
+            kind: params.kind,
+            slug,
+            registered_draft,
+            prompt,
+        }))
+    }
+
+    #[tool(
+        description = "Request access to a public app (or a higher role on it). Hub admins can review and approve/deny pending requests."
+    )]
+    async fn access_request_create(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<AccessRequestCreateParams>,
+    ) -> Result<Json<AccessRequest>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "request app access")?;
+
+        let conn = self.db.connect().map_err(internal)?;
+        let Some(app) = load_app(&conn, &params.app_slug).await.map_err(internal)? else {
+            return Err(refused(format!("App '{}' not found.", params.app_slug)));
+        };
+        if app.visibility != "public" && !access.is_admin() {
+            return Err(refused(format!("App '{}' is not public.", params.app_slug)));
+        }
+        let requested_role = params.requested_role.trim().to_string();
+        if requested_role.is_empty() {
+            return Err(refused("requested_role cannot be empty."));
+        }
+        if !app.roles.is_empty() && !app.roles.iter().any(|r| r == &requested_role) {
+            return Err(refused(format!(
+                "Role '{}' is not valid for '{}'. Allowed roles: {}.",
+                requested_role,
+                app.slug,
+                app.roles.join(", ")
+            )));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let label = params.requester_label.trim().to_string();
+        let reason = params.reason.trim().to_string();
+
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "INSERT INTO access_requests (
+                    id, iss, sub, requester_label, app_slug, requested_role, reason, status, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
+                (
+                    id.as_str(),
+                    access.caller.iss.as_str(),
+                    access.caller.sub.as_str(),
+                    label.as_str(),
+                    app.slug.as_str(),
+                    requested_role.as_str(),
+                    reason.as_str(),
+                    now.as_str(),
+                ),
+            )
+            .await
+            .map_err(internal)?;
+            events::emit(
+                &conn,
+                &self.base_url,
+                "hub.access_request.created",
+                Some(&access.caller.sub),
+                json!({
+                    "request_id": id,
+                    "app_slug": app.slug,
+                    "requested_role": requested_role,
+                    "requester_label": label,
+                }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+
+        Ok(Json(AccessRequest {
+            id,
+            iss: access.caller.iss.clone(),
+            sub: access.caller.sub.clone(),
+            requester_label: label,
+            app_slug: app.slug,
+            requested_role,
+            reason,
+            status: "pending".into(),
+            resolved_by: None,
+            resolved_at: None,
+            resolution_note: String::new(),
+            created_at: now,
+        }))
+    }
+
+    #[tool(
+        description = "List access requests. Admins see all requests (filterable by status); regular members see their own requests.",
+        annotations(read_only_hint = true)
+    )]
+    async fn access_requests_list(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<AccessRequestsListParams>,
+    ) -> Result<Json<AccessRequestsList>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "list access requests")?;
+
+        let conn = self.db.connect().map_err(internal)?;
+        let mut rows = conn
+            .query(
+                "SELECT id, iss, sub, requester_label, app_slug, requested_role, reason, \
+                 status, resolved_by, resolved_at, resolution_note, created_at \
+                 FROM access_requests ORDER BY created_at DESC LIMIT 200",
+                (),
+            )
+            .await
+            .map_err(internal)?;
+
+        let status_filter = params.status.as_deref().map(str::trim);
+        let mut requests = Vec::new();
+        while let Some(row) = rows.next().await.map_err(internal)? {
+            let iss: String = row.get(1).map_err(internal)?;
+            let sub: String = row.get(2).map_err(internal)?;
+            let status: String = row.get(7).map_err(internal)?;
+            if !access.is_admin() && (iss != access.caller.iss || sub != access.caller.sub) {
+                continue;
+            }
+            if let Some(sf) = status_filter
+                && !sf.is_empty()
+                && status != sf
+            {
+                continue;
+            }
+            requests.push(AccessRequest {
+                id: row.get(0).map_err(internal)?,
+                iss,
+                sub,
+                requester_label: row.get(3).map_err(internal)?,
+                app_slug: row.get(4).map_err(internal)?,
+                requested_role: row.get(5).map_err(internal)?,
+                reason: row.get(6).map_err(internal)?,
+                status,
+                resolved_by: row.get(8).map_err(internal)?,
+                resolved_at: row.get(9).map_err(internal)?,
+                resolution_note: row.get(10).map_err(internal)?,
+                created_at: row.get(11).map_err(internal)?,
+            });
+        }
+        Ok(Json(AccessRequestsList { requests }))
+    }
+
+    #[tool(
+        description = "Approve or deny a pending access request. Approving automatically creates the per-user allow grant (with optional expires_in_hours). Admin only."
+    )]
+    async fn access_request_resolve(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<AccessRequestResolveParams>,
+    ) -> Result<Json<AccessRequest>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "resolve access requests")?;
+
+        let new_status = match params.decision.as_str() {
+            "approve" => "approved",
+            "deny" => "denied",
+            _ => return Err(refused("decision must be 'approve' or 'deny'.")),
+        };
+
+        let conn = self.db.connect().map_err(internal)?;
+        let mut rows = conn
+            .query(
+                "SELECT id, iss, sub, requester_label, app_slug, requested_role, reason, status, created_at \
+                 FROM access_requests WHERE id = ?1",
+                [params.request_id.as_str()],
+            )
+            .await
+            .map_err(internal)?;
+        let Some(row) = rows.next().await.map_err(internal)? else {
+            return Err(refused(format!(
+                "Access request '{}' not found.",
+                params.request_id
+            )));
+        };
+        let req_id: String = row.get(0).map_err(internal)?;
+        let iss: String = row.get(1).map_err(internal)?;
+        let sub: String = row.get(2).map_err(internal)?;
+        let requester_label: String = row.get(3).map_err(internal)?;
+        let app_slug: String = row.get(4).map_err(internal)?;
+        let requested_role: String = row.get(5).map_err(internal)?;
+        let reason: String = row.get(6).map_err(internal)?;
+        let current_status: String = row.get(7).map_err(internal)?;
+        let created_at: String = row.get(8).map_err(internal)?;
+        drop(rows);
+
+        if current_status != "pending" {
+            return Err(refused(format!(
+                "Access request '{}' is already '{}'.",
+                req_id, current_status
+            )));
+        }
+
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let expires_at = params
+            .expires_in_hours
+            .map(|h| (now + Duration::hours(h.clamp(1, 24 * 365))).to_rfc3339());
+        let note = params.note.trim().to_string();
+
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "UPDATE access_requests SET status = ?1, resolved_by = ?2, resolved_at = ?3, resolution_note = ?4 \
+                 WHERE id = ?5",
+                (
+                    new_status,
+                    access.caller.sub.as_str(),
+                    now_str.as_str(),
+                    note.as_str(),
+                    req_id.as_str(),
+                ),
+            )
+            .await
+            .map_err(internal)?;
+
+            if new_status == "approved" {
+                conn.execute(
+                    "INSERT INTO grants (iss, sub, app_slug, role, effect, label, expires_at, created_at, created_by) \
+                     VALUES (?1, ?2, ?3, ?4, 'allow', ?5, ?6, ?7, ?8) \
+                     ON CONFLICT (iss, sub, app_slug) DO UPDATE SET \
+                       role = excluded.role, effect = 'allow', label = excluded.label, \
+                       expires_at = excluded.expires_at, created_at = excluded.created_at, created_by = excluded.created_by",
+                    (
+                        iss.as_str(),
+                        sub.as_str(),
+                        app_slug.as_str(),
+                        requested_role.as_str(),
+                        requester_label.as_str(),
+                        expires_at.as_deref(),
+                        now_str.as_str(),
+                        access.caller.sub.as_str(),
+                    ),
+                )
+                .await
+                .map_err(internal)?;
+            }
+
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "access_request_resolve",
+                json!({
+                    "request_id": req_id,
+                    "decision": new_status,
+                    "app_slug": app_slug,
+                    "sub": sub,
+                    "role": requested_role,
+                    "expires_at": expires_at,
+                }),
+            )
+            .await
+            .map_err(internal)?;
+
+            events::emit(
+                &conn,
+                &self.base_url,
+                "hub.access_request.resolved",
+                Some(&access.caller.sub),
+                json!({
+                    "request_id": req_id,
+                    "decision": new_status,
+                    "app_slug": app_slug,
+                    "sub": sub,
+                    "role": requested_role,
+                }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+
+        Ok(Json(AccessRequest {
+            id: req_id,
+            iss,
+            sub,
+            requester_label,
+            app_slug,
+            requested_role,
+            reason,
+            status: new_status.into(),
+            resolved_by: Some(access.caller.sub.clone()),
+            resolved_at: Some(now_str),
+            resolution_note: note,
+            created_at,
+        }))
+    }
+
+    #[tool(
+        description = "List all role bundles and the apps + roles each bundle grants.",
+        annotations(read_only_hint = true)
+    )]
+    async fn bundles_list(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<BundlesList>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Editor, "list bundles")?;
+        let conn = self.db.connect().map_err(internal)?;
+        let bundles = load_all_bundles(&conn).await.map_err(internal)?;
+        Ok(Json(BundlesList { bundles }))
+    }
+
+    #[tool(
+        description = "Create or replace a role bundle (e.g. `marketing` -> headcode-www:editor, shopify:external). Admin only."
+    )]
+    async fn bundle_upsert(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<BundleUpsertParams>,
+    ) -> Result<Json<Bundle>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "manage bundles")?;
+
+        let slug = validate_slug(&params.slug)?;
+        let name = params.name.trim().to_string();
+        if name.is_empty() {
+            return Err(refused("Bundle name cannot be empty."));
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.db.connect().map_err(internal)?;
+
+        // Validate referenced apps exist.
+        for mapping in &params.apps {
+            let Some(app) = load_app(&conn, &mapping.app_slug).await.map_err(internal)? else {
+                return Err(refused(format!(
+                    "App '{}' in bundle does not exist.",
+                    mapping.app_slug
+                )));
+            };
+            if mapping.role.trim().is_empty() {
+                return Err(refused(format!(
+                    "Role for app '{}' cannot be empty.",
+                    mapping.app_slug
+                )));
+            }
+            if !app.roles.is_empty() && !app.roles.iter().any(|r| r == mapping.role.trim()) {
+                return Err(refused(format!(
+                    "Role '{}' is not valid for '{}'. Allowed roles: {}.",
+                    mapping.role,
+                    app.slug,
+                    app.roles.join(", ")
+                )));
+            }
+        }
+
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "INSERT INTO bundles (slug, name, description, updated_at) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT (slug) DO UPDATE SET name = excluded.name, description = excluded.description, updated_at = excluded.updated_at",
+                (
+                    slug.as_str(),
+                    name.as_str(),
+                    params.description.trim(),
+                    now.as_str(),
+                ),
+            )
+            .await
+            .map_err(internal)?;
+
+            conn.execute("DELETE FROM bundle_apps WHERE bundle_slug = ?1", [slug.as_str()])
+                .await
+                .map_err(internal)?;
+
+            for mapping in &params.apps {
+                conn.execute(
+                    "INSERT INTO bundle_apps (bundle_slug, app_slug, role) VALUES (?1, ?2, ?3)",
+                    (slug.as_str(), mapping.app_slug.as_str(), mapping.role.trim()),
+                )
+                .await
+                .map_err(internal)?;
+            }
+
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "bundle_upsert",
+                json!({ "slug": slug, "app_count": params.apps.len() }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+
+        Ok(Json(Bundle {
+            slug,
+            name,
+            description: params.description.trim().to_string(),
+            apps: params.apps,
+            updated_at: now,
+        }))
+    }
+
+    #[tool(description = "Delete a role bundle and remove its assignments. Admin only.")]
+    async fn bundle_delete(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<SlugParams>,
+    ) -> Result<Json<OkResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "delete bundles")?;
+        let conn = self.db.connect().map_err(internal)?;
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "DELETE FROM bundle_apps WHERE bundle_slug = ?1",
+                [params.slug.as_str()],
+            )
+            .await
+            .map_err(internal)?;
+            conn.execute(
+                "DELETE FROM user_bundles WHERE bundle_slug = ?1",
+                [params.slug.as_str()],
+            )
+            .await
+            .map_err(internal)?;
+            conn.execute(
+                "DELETE FROM invite_bundles WHERE bundle_slug = ?1",
+                [params.slug.as_str()],
+            )
+            .await
+            .map_err(internal)?;
+            conn.execute(
+                "DELETE FROM bundles WHERE slug = ?1",
+                [params.slug.as_str()],
+            )
+            .await
+            .map_err(internal)?;
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "bundle_delete",
+                json!({ "slug": params.slug }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+        Ok(Json(OkResult { ok: true }))
+    }
+
+    #[tool(
+        description = "Set the complete list of role bundles assigned to a user (by iss + sub). Admin only."
+    )]
+    async fn user_bundles_set(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<UserBundlesSetParams>,
+    ) -> Result<Json<UserBundlesResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "assign user bundles")?;
+
+        let iss = params
+            .iss
+            .as_deref()
+            .unwrap_or(&access.caller.iss)
+            .trim_end_matches('/')
+            .to_string();
+        let sub = params.sub.trim().to_string();
+        if sub.is_empty() {
+            return Err(refused("sub cannot be empty."));
+        }
+        let bundles = normalize_list(params.bundles);
+        let conn = self.db.connect().map_err(internal)?;
+
+        for b in &bundles {
+            if !bundle_exists(&conn, b).await.map_err(internal)? {
+                return Err(refused(format!("Bundle '{b}' does not exist.")));
+            }
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let label = params.label.trim().to_string();
+
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "DELETE FROM user_bundles WHERE iss = ?1 AND sub = ?2",
+                (iss.as_str(), sub.as_str()),
+            )
+            .await
+            .map_err(internal)?;
+
+            for b in &bundles {
+                conn.execute(
+                    "INSERT INTO user_bundles (iss, sub, bundle_slug, label, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    (iss.as_str(), sub.as_str(), b.as_str(), label.as_str(), now.as_str()),
+                )
+                .await
+                .map_err(internal)?;
+            }
+
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "user_bundles_set",
+                json!({ "iss": iss, "sub": sub, "bundles": bundles }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+
+        Ok(Json(UserBundlesResult { iss, sub, bundles }))
+    }
+
+    #[tool(
+        description = "Set an explicit per-user allow or deny override for one app, with optional expires_in_hours (just-in-time access). Overrides bundles. Admin only."
+    )]
+    async fn grant_set(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<GrantSetParams>,
+    ) -> Result<Json<GrantResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "manage explicit grants")?;
+
+        let iss = params
+            .iss
+            .as_deref()
+            .unwrap_or(&access.caller.iss)
+            .trim_end_matches('/')
+            .to_string();
+        let sub = params.sub.trim().to_string();
+        if sub.is_empty() {
+            return Err(refused("sub cannot be empty."));
+        }
+        let effect = params.effect.unwrap_or_else(|| "allow".into());
+        if !matches!(effect.as_str(), "allow" | "deny") {
+            return Err(refused("effect must be 'allow' or 'deny'."));
+        }
+
+        let conn = self.db.connect().map_err(internal)?;
+        let Some(app) = load_app(&conn, &params.app_slug).await.map_err(internal)? else {
+            return Err(refused(format!("App '{}' not found.", params.app_slug)));
+        };
+
+        let role = if effect == "deny" {
+            String::new()
+        } else {
+            let r = params.role.trim().to_string();
+            if r.is_empty() {
+                return Err(refused("role is required when effect is 'allow'."));
+            }
+            if !app.roles.is_empty() && !app.roles.iter().any(|allowed| allowed == &r) {
+                return Err(refused(format!(
+                    "Role '{}' is not valid for '{}'. Allowed roles: {}.",
+                    r,
+                    app.slug,
+                    app.roles.join(", ")
+                )));
+            }
+            r
+        };
+
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let expires_at = params
+            .expires_in_hours
+            .map(|h| (now + Duration::hours(h.clamp(1, 24 * 365))).to_rfc3339());
+        let label = params.label.trim().to_string();
+
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "INSERT INTO grants (iss, sub, app_slug, role, effect, label, expires_at, created_at, created_by) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                 ON CONFLICT (iss, sub, app_slug) DO UPDATE SET \
+                   role = excluded.role, effect = excluded.effect, label = excluded.label, \
+                   expires_at = excluded.expires_at, created_at = excluded.created_at, created_by = excluded.created_by",
+                (
+                    iss.as_str(),
+                    sub.as_str(),
+                    app.slug.as_str(),
+                    role.as_str(),
+                    effect.as_str(),
+                    label.as_str(),
+                    expires_at.as_deref(),
+                    now_str.as_str(),
+                    access.caller.sub.as_str(),
+                ),
+            )
+            .await
+            .map_err(internal)?;
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "grant_set",
+                json!({
+                    "iss": iss,
+                    "sub": sub,
+                    "app_slug": app.slug,
+                    "role": role,
+                    "effect": effect,
+                    "expires_at": expires_at,
+                }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+
+        Ok(Json(GrantResult {
+            iss,
+            sub,
+            app_slug: app.slug,
+            role,
+            effect,
+            expires_at,
+        }))
+    }
+
+    #[tool(
+        description = "Remove a per-user allow/deny grant override (falling back to bundles). Admin only."
+    )]
+    async fn grant_revoke(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<GrantRevokeParams>,
+    ) -> Result<Json<OkResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "revoke grants")?;
+        let iss = params
+            .iss
+            .as_deref()
+            .unwrap_or(&access.caller.iss)
+            .trim_end_matches('/')
+            .to_string();
+        let conn = self.db.connect().map_err(internal)?;
+        db::transaction(&conn, internal, || async {
+            conn.execute(
+                "DELETE FROM grants WHERE iss = ?1 AND sub = ?2 AND app_slug = ?3",
+                (iss.as_str(), params.sub.as_str(), params.app_slug.as_str()),
+            )
+            .await
+            .map_err(internal)?;
+            members::audit(
+                &conn,
+                &access.caller.sub,
+                "grant_revoke",
+                json!({ "iss": iss, "sub": params.sub, "app_slug": params.app_slug }),
+            )
+            .await
+            .map_err(internal)?;
+            Ok(())
+        })
+        .await?;
+        Ok(Json(OkResult { ok: true }))
+    }
+
+    #[tool(
+        description = "List Hub members and open one-time invites. Admin only.",
+        annotations(read_only_hint = true)
+    )]
+    async fn members_list(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<MembersResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "list members")?;
+        let conn = self.db.connect().map_err(internal)?;
+        let members = members::list_members(&conn).await.map_err(internal)?;
+        let invites = members::list_open_invites(&conn).await.map_err(internal)?;
+        Ok(Json(MembersResult { members, invites }))
+    }
+
+    #[tool(
+        description = "Create a hashed one-time invite token for onboarding a new company member (with optional starter bundles). The raw token is returned once. Admin only."
+    )]
+    async fn invite_create(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<InviteCreateParams>,
+    ) -> Result<Json<InviteCreated>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "create invites")?;
+        let Some(role) = Role::parse(&params.role) else {
+            return Err(refused("role must be 'editor' or 'admin'."));
+        };
+        let bundles = normalize_list(params.bundles);
+        let conn = self.db.connect().map_err(internal)?;
+        for b in &bundles {
+            if !bundle_exists(&conn, b).await.map_err(internal)? {
+                return Err(refused(format!("Bundle '{b}' does not exist.")));
+            }
+        }
+        let ttl = params.ttl_hours.unwrap_or(24);
+        let (invite, token) = db::transaction(&conn, internal, || async {
+            let (info, raw_token) =
+                members::create_invite(&conn, role, &params.label, ttl, &access.caller.sub)
+                    .await
+                    .map_err(internal)?;
+            for b in &bundles {
+                conn.execute(
+                    "INSERT INTO invite_bundles (invite_id, bundle_slug) VALUES (?1, ?2)",
+                    (info.id.as_str(), b.as_str()),
+                )
+                .await
+                .map_err(internal)?;
+            }
+            Ok((info, raw_token))
+        })
+        .await?;
+
+        Ok(Json(InviteCreated {
+            invite,
+            bundles,
+            token,
+        }))
+    }
+
+    #[tool(
+        description = "Redeem a one-time invite token to join mstack Hub and automatically receive any starter role bundles attached to the invite."
+    )]
+    async fn invite_redeem(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<InviteRedeemParams>,
+    ) -> Result<Json<InviteRedeemed>, ErrorData> {
+        let caller = auth::caller(&parts)?;
+        let conn = self.db.connect().map_err(internal)?;
+        let token_hash = members::hash_token(params.token.trim());
+
+        let result = db::transaction(&conn, internal, || async {
+            // Find the invite id before redeeming so we can attach starter bundles.
+            let mut id_rows = conn
+                .query(
+                    "SELECT id FROM invites WHERE token_hash = ?1 AND redeemed_at IS NULL",
+                    [token_hash.as_str()],
+                )
+                .await
+                .map_err(internal)?;
+            let invite_id: Option<String> = match id_rows.next().await.map_err(internal)? {
+                Some(row) => Some(row.get(0).map_err(internal)?),
+                None => None,
+            };
+            drop(id_rows);
+
+            let Some(member) = members::redeem_invite(&conn, caller, &params.token)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(None);
+            };
+
+            let mut attached = Vec::new();
+            if let Some(id) = invite_id {
+                let mut b_rows = conn
+                    .query(
+                        "SELECT bundle_slug FROM invite_bundles WHERE invite_id = ?1 ORDER BY bundle_slug",
+                        [id.as_str()],
+                    )
+                    .await
+                    .map_err(internal)?;
+                while let Some(row) = b_rows.next().await.map_err(internal)? {
+                    attached.push(row.get::<String>(0).map_err(internal)?);
+                }
+                drop(b_rows);
+
+                let now = Utc::now().to_rfc3339();
+                for b in &attached {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO user_bundles (iss, sub, bundle_slug, label, created_at) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        (
+                            caller.iss.as_str(),
+                            caller.sub.as_str(),
+                            b.as_str(),
+                            member.label.as_str(),
+                            now.as_str(),
+                        ),
+                    )
+                    .await
+                    .map_err(internal)?;
+                }
+            }
+
+            Ok(Some((member, attached)))
+        })
+        .await?;
+
+        let Some((member, bundles)) = result else {
+            return Err(refused(
+                "Invite token is invalid, expired, or already used.",
+            ));
+        };
+
+        Ok(Json(InviteRedeemed {
+            role: member.role.as_str().into(),
+            bundles,
+        }))
+    }
+
+    #[tool(
+        description = "Revoke a Hub member (and their bundles/grants). Last admin is protected. Admin only."
+    )]
+    async fn member_revoke(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<MemberRevokeParams>,
+    ) -> Result<Json<OkResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "revoke members")?;
+        let iss = params
+            .iss
+            .as_deref()
+            .unwrap_or(&access.caller.iss)
+            .trim_end_matches('/')
+            .to_string();
+        let conn = self.db.connect().map_err(internal)?;
+        let update = db::transaction(&conn, internal, || async {
+            let res = members::revoke_member(&conn, &iss, &params.sub, &access.caller.sub)
+                .await
+                .map_err(internal)?;
+            if res == MemberUpdate::Updated {
+                conn.execute(
+                    "DELETE FROM user_bundles WHERE iss = ?1 AND sub = ?2",
+                    (iss.as_str(), params.sub.as_str()),
+                )
+                .await
+                .map_err(internal)?;
+                conn.execute(
+                    "DELETE FROM grants WHERE iss = ?1 AND sub = ?2",
+                    (iss.as_str(), params.sub.as_str()),
+                )
+                .await
+                .map_err(internal)?;
+            }
+            Ok(res)
+        })
+        .await?;
+
+        match update {
+            MemberUpdate::Updated => Ok(Json(OkResult { ok: true })),
+            MemberUpdate::NotFound => Err(refused("Member not found.")),
+            MemberUpdate::LastAdmin => Err(refused("Cannot revoke the last Hub admin.")),
+        }
+    }
+
+    #[tool(
+        description = "Create a point-in-time Turso snapshot backup via VACUUM INTO. Admin only."
+    )]
+    async fn backup_snapshot(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<BackupResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "create backups")?;
+        let name = format!("hub-{}.db", Utc::now().format("%Y%m%d-%H%M%S"));
+        let dest = self.data_dir.join("backups").join(name);
+        let size_bytes = self.db.backup_to(&dest).await.map_err(internal)?;
+        Ok(Json(BackupResult {
+            path: dest.to_string_lossy().into_owned(),
+            size_bytes,
+        }))
+    }
+}
+
+impl Hub {
+    async fn access<'a>(&self, parts: &'a Parts) -> Result<Access<'a>, ErrorData> {
+        let caller = auth::caller(parts)?;
+        let conn = self.db.connect().map_err(internal)?;
+        let role = members::role(&conn, caller).await.map_err(internal)?;
+        Ok(Access { caller, role })
+    }
+}
+
+/// Resolves effective role for `(iss, sub)` on a target MCP resource URL (called by `mstack-auth`).
+pub async fn effective_role_for_resource(
+    conn: &Connection,
+    iss: &str,
+    sub: &str,
+    resource: &str,
+) -> Result<(Option<String>, Option<String>)> {
+    let trimmed = resource.trim().trim_end_matches('/');
+    let mut rows = conn
+        .query(
+            "SELECT slug FROM apps WHERE mcp_resource = ?1 AND status != 'deprecated' LIMIT 1",
+            [trimmed],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok((None, None));
+    };
+    let app_slug: String = row.get(0)?;
+    drop(rows);
+    let role = effective_role(conn, iss, sub, &app_slug).await?;
+    Ok((Some(app_slug), role))
+}
+
+/// Lists all active internal MCP resource URLs so `mstack-auth` can auto-register them.
+pub async fn list_live_mcp_resources(conn: &Connection) -> Result<Vec<String>> {
+    let mut rows = conn
+        .query(
+            "SELECT DISTINCT mcp_resource FROM apps \
+             WHERE kind = 'mcp' AND mcp_resource != '' AND status != 'deprecated' \
+             ORDER BY mcp_resource",
+            (),
+        )
+        .await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let url: String = row.get(0)?;
+        if !url.is_empty() {
+            out.push(url);
+        }
+    }
+    Ok(out)
+}
+
+/// Computes the caller's effective role for a single app:
+/// 1. Non-expired explicit `grants` override (`deny` -> None, `allow` -> Some(role))
+/// 2. Highest-precedence role from `user_bundles` -> `bundle_apps` (using `apps.roles_json` order)
+pub async fn effective_role(
+    conn: &Connection,
+    iss: &str,
+    sub: &str,
+    app_slug: &str,
+) -> Result<Option<String>> {
+    let iss = iss.trim_end_matches('/');
+    let now = Utc::now().to_rfc3339();
+
+    let mut g_rows = conn
+        .query(
+            "SELECT role, effect, expires_at FROM grants WHERE iss = ?1 AND sub = ?2 AND app_slug = ?3",
+            (iss, sub, app_slug),
+        )
+        .await?;
+    if let Some(row) = g_rows.next().await? {
+        let role: String = row.get(0)?;
+        let effect: String = row.get(1)?;
+        let expires_at: Option<String> = row.get(2)?;
+        drop(g_rows);
+        let expired = expires_at.as_deref().is_some_and(|e| e <= now.as_str());
+        if !expired {
+            if effect == "deny" {
+                return Ok(None);
+            }
+            return Ok((!role.is_empty()).then_some(role));
+        }
+    } else {
+        drop(g_rows);
+    }
+
+    let app_roles = load_app(conn, app_slug)
+        .await?
+        .map(|a| a.roles)
+        .unwrap_or_default();
+
+    let mut b_rows = conn
+        .query(
+            "SELECT ba.role FROM user_bundles ub \
+             JOIN bundle_apps ba ON ba.bundle_slug = ub.bundle_slug \
+             WHERE ub.iss = ?1 AND ub.sub = ?2 AND ba.app_slug = ?3",
+            (iss, sub, app_slug),
+        )
+        .await?;
+    let mut candidates = Vec::new();
+    while let Some(row) = b_rows.next().await? {
+        candidates.push(row.get::<String>(0)?);
+    }
+    Ok(pick_highest_role(&candidates, &app_roles))
+}
+
+async fn effective_roles_for_user(
+    conn: &Connection,
+    iss: &str,
+    sub: &str,
+) -> Result<HashMap<String, String>> {
+    let iss = iss.trim_end_matches('/');
+    let now = Utc::now().to_rfc3339();
+    let apps = load_all_apps(conn).await?;
+    let roles_by_app: HashMap<String, Vec<String>> =
+        apps.into_iter().map(|a| (a.slug, a.roles)).collect();
+
+    // Start from bundle grants.
+    let mut bundle_candidates: HashMap<String, Vec<String>> = HashMap::new();
+    let mut b_rows = conn
+        .query(
+            "SELECT ba.app_slug, ba.role FROM user_bundles ub \
+             JOIN bundle_apps ba ON ba.bundle_slug = ub.bundle_slug \
+             WHERE ub.iss = ?1 AND ub.sub = ?2",
+            (iss, sub),
+        )
+        .await?;
+    while let Some(row) = b_rows.next().await? {
+        let slug: String = row.get(0)?;
+        let role: String = row.get(1)?;
+        bundle_candidates.entry(slug).or_default().push(role);
+    }
+    drop(b_rows);
+
+    let mut resolved = HashMap::new();
+    for (slug, candidates) in bundle_candidates {
+        let order = roles_by_app.get(&slug).map(Vec::as_slice).unwrap_or(&[]);
+        if let Some(best) = pick_highest_role(&candidates, order) {
+            resolved.insert(slug, best);
+        }
+    }
+
+    // Apply non-expired explicit grants on top.
+    let mut g_rows = conn
+        .query(
+            "SELECT app_slug, role, effect, expires_at FROM grants WHERE iss = ?1 AND sub = ?2",
+            (iss, sub),
+        )
+        .await?;
+    while let Some(row) = g_rows.next().await? {
+        let slug: String = row.get(0)?;
+        let role: String = row.get(1)?;
+        let effect: String = row.get(2)?;
+        let expires_at: Option<String> = row.get(3)?;
+        if expires_at.as_deref().is_some_and(|e| e <= now.as_str()) {
+            continue;
+        }
+        if effect == "deny" {
+            resolved.remove(&slug);
+        } else if !role.is_empty() {
+            resolved.insert(slug, role);
+        }
+    }
+
+    Ok(resolved)
+}
+
+fn pick_highest_role(candidates: &[String], ordered_roles: &[String]) -> Option<String> {
+    candidates
+        .iter()
+        .max_by(|a, b| {
+            let ra = ordered_roles
+                .iter()
+                .position(|r| r == *a)
+                .map_or(0, |i| i + 1);
+            let rb = ordered_roles
+                .iter()
+                .position(|r| r == *b)
+                .map_or(0, |i| i + 1);
+            ra.cmp(&rb).then_with(|| a.cmp(b))
+        })
+        .cloned()
+}
+
+async fn load_all_apps(conn: &Connection) -> Result<Vec<AppRecord>> {
+    let mut rows = conn
+        .query(
+            "SELECT slug, name, tagline, kind, visibility, status, url, health_url, \
+             mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub, \
+             health_status, health_checked_at, created_at, updated_at \
+             FROM apps ORDER BY visibility DESC, name ASC",
+            (),
+        )
+        .await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        out.push(row_to_app(&row)?);
+    }
+    Ok(out)
+}
+
+async fn load_app(conn: &Connection, slug: &str) -> Result<Option<AppRecord>> {
+    let mut rows = conn
+        .query(
+            "SELECT slug, name, tagline, kind, visibility, status, url, health_url, \
+             mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub, \
+             health_status, health_checked_at, created_at, updated_at \
+             FROM apps WHERE slug = ?1",
+            [slug],
+        )
+        .await?;
+    match rows.next().await? {
+        Some(row) => Ok(Some(row_to_app(&row)?)),
+        None => Ok(None),
+    }
+}
+
+fn row_to_app(row: &turso::Row) -> Result<AppRecord> {
+    let roles_json: String = row.get(11)?;
+    let tags_json: String = row.get(12)?;
+    Ok(AppRecord {
+        slug: row.get(0)?,
+        name: row.get(1)?,
+        tagline: row.get(2)?,
+        kind: row.get(3)?,
+        visibility: row.get(4)?,
+        status: row.get(5)?,
+        url: row.get(6)?,
+        health_url: row.get(7)?,
+        mcp_resource: row.get(8)?,
+        repo_url: row.get(9)?,
+        usage_md: row.get(10)?,
+        roles: serde_json::from_str(&roles_json).unwrap_or_default(),
+        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        owner_sub: row.get(13)?,
+        health_status: row.get(14)?,
+        health_checked_at: row.get(15)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
+        my_role: None,
+        has_access: false,
+    })
+}
+
+async fn load_all_bundles(conn: &Connection) -> Result<Vec<Bundle>> {
+    let mut rows = conn
+        .query(
+            "SELECT slug, name, description, updated_at FROM bundles ORDER BY name ASC",
+            (),
+        )
+        .await?;
+    let mut bundles = Vec::new();
+    while let Some(row) = rows.next().await? {
+        bundles.push(Bundle {
+            slug: row.get(0)?,
+            name: row.get(1)?,
+            description: row.get(2)?,
+            apps: Vec::new(),
+            updated_at: row.get(3)?,
+        });
+    }
+    drop(rows);
+
+    let mut m_rows = conn
+        .query(
+            "SELECT bundle_slug, app_slug, role FROM bundle_apps ORDER BY bundle_slug, app_slug",
+            (),
+        )
+        .await?;
+    let mut map: HashMap<String, Vec<BundleAppMapping>> = HashMap::new();
+    while let Some(row) = m_rows.next().await? {
+        let b: String = row.get(0)?;
+        map.entry(b).or_default().push(BundleAppMapping {
+            app_slug: row.get(1)?,
+            role: row.get(2)?,
+        });
+    }
+    for b in &mut bundles {
+        if let Some(items) = map.remove(&b.slug) {
+            b.apps = items;
+        }
+    }
+    Ok(bundles)
+}
+
+async fn bundle_exists(conn: &Connection, slug: &str) -> Result<bool> {
+    let mut rows = conn
+        .query("SELECT 1 FROM bundles WHERE slug = ?1", [slug])
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
+async fn list_user_bundles(conn: &Connection, iss: &str, sub: &str) -> Result<Vec<String>> {
+    let iss = iss.trim_end_matches('/');
+    let mut rows = conn
+        .query(
+            "SELECT bundle_slug FROM user_bundles WHERE iss = ?1 AND sub = ?2 ORDER BY bundle_slug",
+            (iss, sub),
+        )
+        .await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        out.push(row.get(0)?);
+    }
+    Ok(out)
+}
+
+fn build_install_commands(app: &AppRecord) -> Option<InstallCommands> {
+    let mcp_url = if !app.mcp_resource.is_empty() {
+        app.mcp_resource.clone()
+    } else if app.kind == "external-mcp" && !app.url.is_empty() {
+        app.url.clone()
+    } else {
+        return None;
+    };
+    let slug = &app.slug;
+    Some(InstallCommands {
+        claude_code: format!("claude mcp add --transport http {slug} {mcp_url}"),
+        codex: format!("codex mcp add {slug} --url {mcp_url}"),
+        opencode: format!(
+            "opencode.json → mcp.servers.{slug} = {{ \"type\": \"remote\", \"url\": \"{mcp_url}\" }}"
+        ),
+        claude_desktop: format!(
+            "Claude Desktop → Settings → Connectors → Add custom connector → Name: {} · URL: {mcp_url}",
+            app.name
+        ),
+        mcp_url,
+    })
+}
+
+fn build_starter_prompt(
+    kind: &str,
+    name: &str,
+    slug: &str,
+    description: &str,
+    hub_url: &str,
+) -> String {
+    match kind {
+        "mcp" => format!(
+            "Build a new single-tenant Rust MCP service named '{name}' (slug: `{slug}`) on `markustripp/mstack`.\n\
+             Goal: {description}\n\n\
+             Requirements:\n\
+             1. Clone `https://github.com/markustripp/mstack` template (`services/template`) with `axum`, `rmcp 3.11` (`skills-fs`), native embedded `turso 0.9`, multi-issuer JWKS auth (`src/kit/auth.rs`), and `/health`.\n\
+             2. Define clear, minimal MCP tools and read `caller.role` (from the `mstack-hub`-issued JWT claim) with local `members` fallback so it also works standalone.\n\
+             3. Ship at least one `skills/<domain>/SKILL.md` guiding agents on how to use the tools.\n\
+             4. When deployed, update the private draft `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource`, `usage_md`, and `roles`, then ask an admin to publish it."
+        ),
+        "webapp" => format!(
+            "Build a clean Next.js 16 (App Router) internal web app named '{name}' (slug: `{slug}`).\n\
+             Goal: {description}\n\n\
+             Requirements:\n\
+             1. Use Better Auth OAuth 2.1 against our shared mstack auth server so every user signs in with their company account.\n\
+             2. Talk to our internal mstack MCP services using the user's OAuth access token (never store long-lived admin API keys).\n\
+             3. Keep the UI fast, minimal, and mobile-friendly.\n\
+             4. Once live, update `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with the live `url`, `health_url`, and `usage_md`."
+        ),
+        _ => format!(
+            "Build an interactive Claude App named '{name}' (slug: `{slug}`) using `@ui-sdk/web` so I can install it via Claude Desktop 'Install as app'.\n\
+             Goal: {description}\n\n\
+             Requirements:\n\
+             1. Connect to my live MCP connectors (including mstack Hub at {hub_url}/mcp) — read live data, never mock it.\n\
+             2. Keep the interface crisp and focused: fast search/filters, clear status badges, and safe confirmation before destructive actions.\n\
+             3. Once it works cleanly, save its `usage_md` in mstack Hub (`app_upsert` for `{slug}`) so teammates can reuse it."
+        ),
+    }
+}
+
+fn validate_slug(raw: &str) -> Result<String, ErrorData> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() || s.len() > 64 {
+        return Err(refused("slug must be 1..64 characters."));
+    }
+    if !s
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        || s.starts_with('-')
+        || s.ends_with('-')
+    {
+        return Err(refused(
+            "slug must use lowercase letters, digits, and hyphens only.",
+        ));
+    }
+    Ok(s)
+}
+
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+fn normalize_list(items: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let t = item.trim().to_string();
+        if !t.is_empty() && seen.insert(t.clone()) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MIGRATIONS;
+
+    async fn test_db() -> (Db, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mstack-hub-test-{}", Uuid::new_v4()));
+        let db = Db::open(dir.join("hub.db").to_str().unwrap())
+            .await
+            .unwrap();
+        db.migrate(MIGRATIONS).await.unwrap();
+        (db, dir)
+    }
+
+    #[tokio::test]
+    async fn roles_bundles_overrides_expiry_and_resources() {
+        let (db, dir) = test_db().await;
+        let conn = db.connect().unwrap();
+        let now = Utc::now().to_rfc3339();
+
+        // Seed two apps.
+        conn.execute(
+            "INSERT INTO apps (slug, name, tagline, kind, visibility, status, url, health_url, mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub, created_at, updated_at) \
+             VALUES ('headcode-www', 'Headcode WWW', 'Site CMS', 'mcp', 'public', 'live', 'https://headcodecms.com', 'https://api.headcodecms.com/health', 'https://api.headcodecms.com/mcp', '', '# Usage', '[\"viewer\",\"editor\",\"admin\"]', '[\"cms\"]', 'admin-1', ?1, ?1)",
+            [now.as_str()],
+        )
+        .await
+        .unwrap();
+        conn.execute(
+            "INSERT INTO apps (slug, name, tagline, kind, visibility, status, url, health_url, mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub, created_at, updated_at) \
+             VALUES ('shopify', 'Shopify', 'Store', 'external-mcp', 'public', 'live', 'https://shopify.dev/mcp', '', '', '', '', '[\"external\"]', '[\"commerce\"]', 'admin-1', ?1, ?1)",
+            [now.as_str()],
+        )
+        .await
+        .unwrap();
+
+        // Resource discovery returns only internal MCP apps.
+        let resources = list_live_mcp_resources(&conn).await.unwrap();
+        assert_eq!(resources, vec!["https://api.headcodecms.com/mcp"]);
+
+        // Create two bundles with different roles for headcode-www.
+        conn.execute(
+            "INSERT INTO bundles (slug, name, description, updated_at) VALUES ('marketing', 'Marketing', '', ?1), ('leads', 'Leads', '', ?1)",
+            [now.as_str()],
+        )
+        .await
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bundle_apps (bundle_slug, app_slug, role) VALUES ('marketing', 'headcode-www', 'viewer'), ('leads', 'headcode-www', 'editor'), ('marketing', 'shopify', 'external')",
+            (),
+        )
+        .await
+        .unwrap();
+
+        let iss = "https://auth.headcodecms.com/api/auth";
+        let sub = "user-anna";
+
+        // Assign both bundles -> highest role (`editor`) wins over `viewer`.
+        conn.execute(
+            "INSERT INTO user_bundles (iss, sub, bundle_slug, label, created_at) VALUES (?1, ?2, 'marketing', 'Anna', ?3), (?1, ?2, 'leads', 'Anna', ?3)",
+            (iss, sub, now.as_str()),
+        )
+        .await
+        .unwrap();
+
+        let (app, role) =
+            effective_role_for_resource(&conn, iss, sub, "https://api.headcodecms.com/mcp")
+                .await
+                .unwrap();
+        assert_eq!(app.as_deref(), Some("headcode-www"));
+        assert_eq!(role.as_deref(), Some("editor"));
+
+        // Explicit temporary allow grant (admin) overrides bundle.
+        let future = (Utc::now() + Duration::hours(24)).to_rfc3339();
+        conn.execute(
+            "INSERT INTO grants (iss, sub, app_slug, role, effect, label, expires_at, created_at, created_by) \
+             VALUES (?1, ?2, 'headcode-www', 'admin', 'allow', 'Anna', ?3, ?4, 'admin-1')",
+            (iss, sub, future.as_str(), now.as_str()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            effective_role(&conn, iss, sub, "headcode-www")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("admin")
+        );
+
+        // Expired grant falls back to bundle role (`editor`).
+        let past = (Utc::now() - Duration::hours(1)).to_rfc3339();
+        conn.execute(
+            "UPDATE grants SET expires_at = ?1 WHERE iss = ?2 AND sub = ?3 AND app_slug = 'headcode-www'",
+            (past.as_str(), iss, sub),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            effective_role(&conn, iss, sub, "headcode-www")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("editor")
+        );
+
+        // Explicit deny overrides bundles completely.
+        conn.execute(
+            "UPDATE grants SET effect = 'deny', expires_at = NULL WHERE iss = ?1 AND sub = ?2 AND app_slug = 'headcode-www'",
+            (iss, sub),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            effective_role(&conn, iss, sub, "headcode-www")
+                .await
+                .unwrap(),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slug_and_install_commands_work() {
+        assert_eq!(slugify("PIM & Search v2!"), "pim-search-v2");
+        assert!(validate_slug("headcode-www").is_ok());
+        assert!(validate_slug("Bad Slug").is_err());
+
+        let app = AppRecord {
+            slug: "headcode-www".into(),
+            name: "Headcode WWW".into(),
+            tagline: "".into(),
+            kind: "mcp".into(),
+            visibility: "public".into(),
+            status: "live".into(),
+            url: "https://headcodecms.com".into(),
+            health_url: "".into(),
+            mcp_resource: "https://api.headcodecms.com/mcp".into(),
+            repo_url: "".into(),
+            usage_md: "".into(),
+            roles: vec!["viewer".into(), "editor".into()],
+            tags: vec![],
+            owner_sub: "admin".into(),
+            health_status: "up".into(),
+            health_checked_at: None,
+            created_at: "".into(),
+            updated_at: "".into(),
+            my_role: Some("editor".into()),
+            has_access: true,
+        };
+        let cmd = build_install_commands(&app).unwrap();
+        assert!(cmd.claude_code.contains("https://api.headcodecms.com/mcp"));
+        assert!(cmd.codex.contains("headcode-www"));
+    }
+}

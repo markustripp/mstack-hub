@@ -1,0 +1,25 @@
+services:
+  mstack-hub:
+    image: ${MSTACK_HUB_IMAGE:-ghcr.io/markustripp/mstack-hub:latest}
+    build:
+      context: .
+    restart: unless-stopped
+    volumes:
+      - mstack_hub_data:/data
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3080"
+      MSTACK_DATA_DIR: /data
+      MSTACK_SKILLS_DIR: /app/skills
+      MSTACK_URL: ${MSTACK_HUB_URL:?Set MSTACK_HUB_URL, e.g. https://hub.headcodecms.com}
+      AUTH_ISSUERS: ${AUTH_ISSUERS:?Set AUTH_ISSUERS, e.g. https://auth.headcodecms.com/api/auth}
+      MSTACK_HUB_SECRET: ${MSTACK_HUB_SECRET:-}
+      MSTACK_EVENT_URL: ${MSTACK_EVENT_URL:-}
+      MSTACK_EVENT_SECRET: ${MSTACK_EVENT_SECRET:-}
+      MSTACK_SESSION_MODE: ${MSTACK_SESSION_MODE:-stateless}
+      RUST_LOG: ${RUST_LOG:-mstack_hub=info,warn}
+    x-ports:
+      - "${MSTACK_HUB_DOMAIN:?Set MSTACK_HUB_DOMAIN}:3080/https"
+
+volumes:
+  mstack_hub_data:
