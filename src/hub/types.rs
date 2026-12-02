@@ -280,8 +280,12 @@ pub struct MySetupResult {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct CreateAppPromptParams {
-    /// `mcp` | `webapp` | `claude-app`
-    pub kind: String,
+    /// Primary kind (`mcp` | `webapp` | `claude-app`). Optional when `components` is provided.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Optional multi-select components (any combination of `mcp`, `webapp`, `claude-app`).
+    #[serde(default)]
+    pub components: Vec<String>,
     pub name: String,
     pub description: String,
     /// If true (default), pre-registers a private draft app in the catalog right away.
@@ -296,6 +300,7 @@ fn default_true() -> bool {
 #[derive(Serialize, JsonSchema)]
 pub struct CreateAppPromptResult {
     pub kind: String,
+    pub components: Vec<String>,
     pub slug: String,
     pub registered_draft: bool,
     pub prompt: String,

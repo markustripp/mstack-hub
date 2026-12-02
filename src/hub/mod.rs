@@ -711,9 +711,35 @@ impl Hub {
         let access = self.access(&parts).await?;
         access.require(Role::Editor, "generate app starter prompts")?;
 
-        if !matches!(params.kind.as_str(), "mcp" | "webapp" | "claude-app") {
-            return Err(refused("kind must be 'mcp', 'webapp', or 'claude-app'."));
+        let mut components: Vec<String> = normalize_list(params.components);
+        if components.is_empty() {
+            if let Some(k) = params
+                .kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                components.push(k.to_string());
+            } else {
+                components.push("mcp".into());
+            }
         }
+        for c in &components {
+            if !matches!(c.as_str(), "mcp" | "webapp" | "claude-app") {
+                return Err(refused(format!(
+                    "Invalid component '{c}'. Use any combination of 'mcp', 'webapp', and 'claude-app'."
+                )));
+            }
+        }
+        // Keep canonical display order: mcp -> webapp -> claude-app.
+        let mut ordered = Vec::new();
+        for c in ["mcp", "webapp", "claude-app"] {
+            if components.iter().any(|x| x == c) {
+                ordered.push(c.to_string());
+            }
+        }
+        let primary_kind = ordered.first().cloned().unwrap_or_else(|| "mcp".into());
+
         let name = params.name.trim();
         if name.is_empty() {
             return Err(refused("name cannot be empty."));
@@ -729,23 +755,25 @@ impl Hub {
             let exists = load_app(&conn, &slug).await.map_err(internal)?.is_some();
             if !exists {
                 let now = Utc::now().to_rfc3339();
-                let default_roles = if params.kind == "mcp" {
+                let default_roles = if ordered.iter().any(|c| c == "mcp") {
                     r#"["viewer","editor","admin"]"#
                 } else {
                     r#"["viewer","editor"]"#
                 };
+                let tags_json = serde_json::to_string(&ordered).map_err(internal)?;
                 conn.execute(
                     "INSERT INTO apps (
                         slug, name, tagline, kind, visibility, status, url, health_url,
                         mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub,
                         created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, 'private', 'draft', '', '', '', '', '', ?5, '[]', ?6, ?7, ?7)",
+                     ) VALUES (?1, ?2, ?3, ?4, 'private', 'draft', '', '', '', '', '', ?5, ?6, ?7, ?8, ?8)",
                     (
                         slug.as_str(),
                         name,
                         params.description.trim(),
-                        params.kind.as_str(),
+                        primary_kind.as_str(),
                         default_roles,
+                        tags_json.as_str(),
                         access.caller.sub.as_str(),
                         now.as_str(),
                     ),
@@ -757,14 +785,15 @@ impl Hub {
         }
 
         let prompt = build_starter_prompt(
-            &params.kind,
+            &ordered,
             name,
             &slug,
             params.description.trim(),
             &self.base_url,
         );
         Ok(Json(CreateAppPromptResult {
-            kind: params.kind,
+            kind: primary_kind,
+            components: ordered,
             slug,
             registered_draft,
             prompt,
@@ -1989,46 +2018,68 @@ fn build_install_commands(app: &AppRecord) -> Option<InstallCommands> {
 }
 
 fn build_starter_prompt(
-    kind: &str,
+    components: &[String],
     name: &str,
     slug: &str,
     description: &str,
     hub_url: &str,
 ) -> String {
-    match kind {
-        "mcp" => format!(
-            "Build a new single-tenant Rust MCP service named '{name}' (slug: `{slug}`) on `markustripp/mstack`.\n\
-             Goal: {description}\n\n\
-             Before writing code, confirm access defaults with the owner:\n\
-             - Should access start restricted to the owner (with an `admin` role) until ready for the org?\n\
-             - Which roles should the app expose (e.g. `viewer`, `editor`, `admin`) and are any endpoints intentionally public or network-restricted (VPN/IP)?\n\n\
-             Requirements:\n\
-             1. Clone `https://github.com/markustripp/mstack` template (`services/template`) with `axum`, `rmcp 3.11` (`skills-fs`), native embedded `turso 0.9`, multi-issuer JWKS auth (`src/kit/auth.rs`), and `/health`.\n\
-             2. Enforce deny-by-default: check `caller.role` (from the `mstack-hub`-issued JWT claim) with local `members` fallback so it also works standalone. Document clearly in `usage_md` which actions are open to all signed-in users vs. specific roles.\n\
-             3. Ship at least one `skills/<domain>/SKILL.md` guiding agents on how to use the tools.\n\
-             4. When deployed, update the private draft `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource`, `usage_md`, and `roles`, then ask a Hub admin to review and publish it."
-        ),
-        "webapp" => format!(
-            "Build a clean Next.js 16 (App Router + Tailwind + shadcn/ui) internal web app named '{name}' (slug: `{slug}`).\n\
-             Goal: {description}\n\n\
-             Before writing code, confirm access defaults with the owner:\n\
-             - Should access start owner-only (or behind company VPN/IP) until ready for the org?\n\
-             - Which roles (`viewer`, `editor`, `admin`) should control read vs. write actions?\n\n\
-             Requirements:\n\
-             1. Use Better Auth OAuth 2.1 + PKCE against our shared mstack auth server so every user signs in with their company account (tokens in httpOnly cookies).\n\
-             2. Talk to internal mstack MCP services using the signed-in user's OAuth access token (never store long-lived admin API keys).\n\
-             3. Keep the UI fast, minimal, and mobile-friendly.\n\
-             4. Once live, update `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `roles`, and `usage_md` (including auth/access notes for reviewers)."
-        ),
-        _ => format!(
-            "Build an interactive Claude App named '{name}' (slug: `{slug}`) so it can be used with Claude connectors.\n\
-             Goal: {description}\n\n\
-             Requirements:\n\
-             1. Connect to live MCP connectors (including mstack Hub at {hub_url}/mcp) — read live data, never mock it.\n\
-             2. Keep the interface crisp and focused: fast search/filters, clear status badges, and safe confirmation before destructive actions.\n\
-             3. Never publish internal company snapshots to public URLs; once ready, save `usage_md` in mstack Hub (`app_upsert` for `{slug}`)."
-        ),
+    let has_mcp = components.iter().any(|c| c == "mcp");
+    let has_webapp = components.iter().any(|c| c == "webapp");
+    let has_claude = components.iter().any(|c| c == "claude-app");
+
+    let stack_summary = components
+        .iter()
+        .map(|c| match c.as_str() {
+            "mcp" => "Rust MCP Service (mstack)",
+            "webapp" => "Next.js 16 Web-App",
+            "claude-app" => "Claude App",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" + ");
+
+    let mut out = format!(
+        "Build a new internal app named '{name}' (slug: `{slug}`) using: {stack_summary}.\n\
+         Goal: {description}\n\n\
+         Before writing code, confirm access defaults with the owner:\n\
+         - Should access start restricted to the owner (with an `admin` role) until ready for the org?\n\
+         - Which roles should the app expose (e.g. `viewer`, `editor`, `admin`) and are any routes open to all signed-in users or restricted at the network layer (company IP / VPN)?\n\n\
+         Requirements:\n"
+    );
+
+    let mut step = 1;
+    if has_mcp {
+        out.push_str(&format!(
+            "{step}. **Rust MCP Backend (`mstack`):** Clone `https://github.com/markustripp/mstack` (`services/template`) with `axum`, `rmcp 3.11` (`skills-fs`), embedded `turso 0.9`, multi-issuer JWKS auth (`src/kit/auth.rs`), and `/health`. Enforce deny-by-default via `caller.role` (from the `mstack-hub`-issued JWT claim) with local `members` fallback, and ship at least one `skills/<domain>/SKILL.md`.\n"
+        ));
+        step += 1;
     }
+
+    if has_webapp {
+        if has_mcp {
+            out.push_str(&format!(
+                "{step}. **Next.js 16 Frontend (`web/`):** In the same repo under `web/` (own `package.json` + `pnpm-workspace.yaml`), build a clean Next.js 16 + Tailwind / shadcn-style UI. Authenticate via Better Auth OAuth 2.1 + PKCE (`httpOnly` cookies) and call this service's stateless `/mcp` tools directly with the signed-in user's token (no extra REST layer, no long-lived API keys).\n"
+            ));
+        } else {
+            out.push_str(&format!(
+                "{step}. **Next.js 16 Web-App:** Build a clean Next.js 16 (App Router + Tailwind / shadcn-style UI) web app using Better Auth OAuth 2.1 + PKCE (`httpOnly` cookies). Talk to existing internal `mstack` MCP services using the signed-in user's OAuth access token (never store long-lived admin API keys).\n"
+            ));
+        }
+        step += 1;
+    }
+
+    if has_claude {
+        out.push_str(&format!(
+            "{step}. **Claude App:** Provide a crisp interactive Claude UI prompt/template that reads live data via connected MCP connectors (never mock data, never publish internal snapshots publicly).\n"
+        ));
+        step += 1;
+    }
+
+    out.push_str(&format!(
+        "{step}. **Register in mstack Hub:** Once deployed, update the private draft `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource` (if MCP), `roles`, and `usage_md` (including example prompts & auth/access notes for reviewers), then ask a Hub admin to publish it to the organization."
+    ));
+    out
 }
 
 fn validate_slug(raw: &str) -> Result<String, ErrorData> {
