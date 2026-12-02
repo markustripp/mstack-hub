@@ -32,6 +32,7 @@ import type {
   MySetupResult,
 } from '@/lib/hub'
 import { mcpCall } from '@/lib/api-client'
+import { Checkbox } from './ui/checkbox'
 import { Markdown } from './markdown'
 
 const KIND_LABELS: Record<AppKind, string> = {
@@ -1248,14 +1249,18 @@ function CreateAppPromptModal({
             />
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
-            <input
-              type="checkbox"
+          <label
+            htmlFor="register-draft"
+            className="flex cursor-pointer items-center gap-2.5 text-xs text-zinc-600 select-none dark:text-zinc-400"
+          >
+            <Checkbox
+              id="register-draft"
               checked={registerDraft}
-              onChange={(e) => setRegisterDraft(e.target.checked)}
-              className="rounded"
+              onCheckedChange={(checked) => setRegisterDraft(checked === true)}
             />
-            Reserve private draft in the catalog right away (visible only to you &amp; Hub admins)
+            <span>
+              Reserve private draft in the catalog right away (visible only to you &amp; Hub admins)
+            </span>
           </label>
 
           {error && <p className="text-xs text-red-600">{error}</p>}
