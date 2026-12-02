@@ -21,4 +21,8 @@ For every `(iss, sub, app_slug)`:
 - **Review requests:** Call `access_requests_list` with `status: "pending"`, then `access_request_resolve` (`approve` or `deny`, optionally with `expires_in_hours` for temporary access).
 - **Just-in-time access:** Call `grant_set` with `effect: "allow"` and `expires_in_hours: 48` (e.g. launch weekend).
 - **Emergency revoke:** Call `grant_set` with `effect: "deny"` for a single app, or `member_revoke` to remove the user from the Hub and clear all their bundles and grants.
-- **Promote a draft app:** Inspect the private draft via `app_get`, then call `app_publish` with `visibility: "public"` and `status: "live"`.
+- **Revoke an open invite:** Call `invite_revoke` with the invite `id` from `members_list`.
+- **Promote a draft app to the organization:** Inspect the private draft via `app_get` first and briefly confirm with the reviewer:
+  - What `roles` does the app define, and which actions (if any) are accessible to all authenticated users?
+  - Is the app protected via Better Auth roles/membership, network restrictions (company IP / VPN), or intentionally public?
+  Then call `app_publish` with `visibility: "public"` and `status: "live"`.

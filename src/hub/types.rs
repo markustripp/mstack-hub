@@ -326,6 +326,11 @@ pub struct InviteRedeemParams {
     pub token: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct InviteRevokeParams {
+    pub id: String,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct InviteRedeemed {
     pub role: String,

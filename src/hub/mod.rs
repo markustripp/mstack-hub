@@ -1566,6 +1566,33 @@ impl Hub {
         }))
     }
 
+    #[tool(description = "Revoke an open (unredeemed) one-time invite by id. Admin only.")]
+    async fn invite_revoke(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<InviteRevokeParams>,
+    ) -> Result<Json<OkResult>, ErrorData> {
+        let access = self.access(&parts).await?;
+        access.require(Role::Admin, "revoke invites")?;
+        let conn = self.db.connect().map_err(internal)?;
+        let revoked = db::transaction(&conn, internal, || async {
+            conn.execute(
+                "DELETE FROM invite_bundles WHERE invite_id = ?1",
+                [params.id.as_str()],
+            )
+            .await
+            .map_err(internal)?;
+            members::revoke_invite(&conn, &params.id, &access.caller.sub)
+                .await
+                .map_err(internal)
+        })
+        .await?;
+        if !revoked {
+            return Err(refused("Open invite not found."));
+        }
+        Ok(Json(OkResult { ok: true }))
+    }
+
     #[tool(
         description = "Revoke a Hub member (and their bundles/grants). Last admin is protected. Admin only."
     )]
@@ -1954,7 +1981,7 @@ fn build_install_commands(app: &AppRecord) -> Option<InstallCommands> {
             "opencode.json → mcp.servers.{slug} = {{ \"type\": \"remote\", \"url\": \"{mcp_url}\" }}"
         ),
         claude_desktop: format!(
-            "Claude Desktop → Settings → Connectors → Add custom connector → Name: {} · URL: {mcp_url}",
+            "Claude Desktop → Plugins → Add → Add custom connector → Name: {} · URL: {mcp_url}",
             app.name
         ),
         mcp_url,
@@ -1972,28 +1999,34 @@ fn build_starter_prompt(
         "mcp" => format!(
             "Build a new single-tenant Rust MCP service named '{name}' (slug: `{slug}`) on `markustripp/mstack`.\n\
              Goal: {description}\n\n\
+             Before writing code, confirm access defaults with the owner:\n\
+             - Should access start restricted to the owner (with an `admin` role) until ready for the org?\n\
+             - Which roles should the app expose (e.g. `viewer`, `editor`, `admin`) and are any endpoints intentionally public or network-restricted (VPN/IP)?\n\n\
              Requirements:\n\
              1. Clone `https://github.com/markustripp/mstack` template (`services/template`) with `axum`, `rmcp 3.11` (`skills-fs`), native embedded `turso 0.9`, multi-issuer JWKS auth (`src/kit/auth.rs`), and `/health`.\n\
-             2. Define clear, minimal MCP tools and read `caller.role` (from the `mstack-hub`-issued JWT claim) with local `members` fallback so it also works standalone.\n\
+             2. Enforce deny-by-default: check `caller.role` (from the `mstack-hub`-issued JWT claim) with local `members` fallback so it also works standalone. Document clearly in `usage_md` which actions are open to all signed-in users vs. specific roles.\n\
              3. Ship at least one `skills/<domain>/SKILL.md` guiding agents on how to use the tools.\n\
-             4. When deployed, update the private draft `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource`, `usage_md`, and `roles`, then ask an admin to publish it."
+             4. When deployed, update the private draft `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource`, `usage_md`, and `roles`, then ask a Hub admin to review and publish it."
         ),
         "webapp" => format!(
-            "Build a clean Next.js 16 (App Router) internal web app named '{name}' (slug: `{slug}`).\n\
+            "Build a clean Next.js 16 (App Router + Tailwind + shadcn/ui) internal web app named '{name}' (slug: `{slug}`).\n\
              Goal: {description}\n\n\
+             Before writing code, confirm access defaults with the owner:\n\
+             - Should access start owner-only (or behind company VPN/IP) until ready for the org?\n\
+             - Which roles (`viewer`, `editor`, `admin`) should control read vs. write actions?\n\n\
              Requirements:\n\
-             1. Use Better Auth OAuth 2.1 against our shared mstack auth server so every user signs in with their company account.\n\
-             2. Talk to our internal mstack MCP services using the user's OAuth access token (never store long-lived admin API keys).\n\
+             1. Use Better Auth OAuth 2.1 + PKCE against our shared mstack auth server so every user signs in with their company account (tokens in httpOnly cookies).\n\
+             2. Talk to internal mstack MCP services using the signed-in user's OAuth access token (never store long-lived admin API keys).\n\
              3. Keep the UI fast, minimal, and mobile-friendly.\n\
-             4. Once live, update `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with the live `url`, `health_url`, and `usage_md`."
+             4. Once live, update `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `roles`, and `usage_md` (including auth/access notes for reviewers)."
         ),
         _ => format!(
-            "Build an interactive Claude App named '{name}' (slug: `{slug}`) using `@ui-sdk/web` so I can install it via Claude Desktop 'Install as app'.\n\
+            "Build an interactive Claude App named '{name}' (slug: `{slug}`) so it can be used with Claude connectors.\n\
              Goal: {description}\n\n\
              Requirements:\n\
-             1. Connect to my live MCP connectors (including mstack Hub at {hub_url}/mcp) — read live data, never mock it.\n\
+             1. Connect to live MCP connectors (including mstack Hub at {hub_url}/mcp) — read live data, never mock it.\n\
              2. Keep the interface crisp and focused: fast search/filters, clear status badges, and safe confirmation before destructive actions.\n\
-             3. Once it works cleanly, save its `usage_md` in mstack Hub (`app_upsert` for `{slug}`) so teammates can reuse it."
+             3. Never publish internal company snapshots to public URLs; once ready, save `usage_md` in mstack Hub (`app_upsert` for `{slug}`)."
         ),
     }
 }
