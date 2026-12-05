@@ -1,6 +1,8 @@
 # mstack Hub
 
-Single-tenant internal app catalog, role bundles, zero-PII onboarding, and access requests for companies running on [`markustripp/mstack`](https://github.com/markustripp/mstack).
+Single-tenant internal MCP App Store — app catalog, role bundles, zero-PII onboarding, and access requests for organizations running on [`markustripp/mstack`](https://github.com/markustripp/mstack).
+
+> Architecture overview & screenshots: **[mstack.mext.at](https://mstack.mext.at)** · Core Rust MCP stack: **[`mstack`](https://github.com/markustripp/mstack)** · Flagship CMS: **[Headcode CMS](https://headcodecms.com)**
 
 Built in Rust (`axum`, `rmcp 3.11` with `skills-fs`, native embedded `turso 0.9`, multi-issuer JWKS `sub`-only auth).
 
@@ -39,3 +41,14 @@ mstack-hub [serve | migrate
 - `MSTACK_DATA_DIR` — Data directory for `hub.db` and `backups/` (default `./data`)
 - `MSTACK_SKILLS_DIR` — Directory containing MCP skills (default `./skills`)
 - `MSTACK_EVENT_URL` / `MSTACK_EVENT_SECRET` — Optional HMAC-SHA256 webhook receiver for outbox events
+
+## Ecosystem
+
+- **[mstack.mext.at](https://mstack.mext.at)** — Architecture overview, diagrams, and product walkthrough
+- **[`markustripp/mstack`](https://github.com/markustripp/mstack)** — Core Rust MCP backend stack (`rmcp`, Turso, Better Auth, Uncloud)
+- **[Headcode CMS](https://headcodecms.com)** ([`headcodecms/headcodecms`](https://github.com/headcodecms/headcodecms)) — Single-tenant agentic web CMS built on `mstack`
+- **[mext.at](https://mext.at)** — Articles and notes by Markus Tripp
+
+## License
+
+MIT
