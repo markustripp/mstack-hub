@@ -1,7 +1,7 @@
 {
   "source": "markustripp/mstack",
   "modules": {
-    "core": "0.1.0",
+    "core": "0.2.0",
     "auth": "0.2.0",
     "db-turso": "0.1.0",
     "events": "0.1.0",

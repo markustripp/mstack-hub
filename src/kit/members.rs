@@ -468,11 +468,13 @@ mod tests {
             iss: "https://auth.example.com".into(),
             sub: "admin-1".into(),
             role: None,
+            client_id: Some("test-client".into()),
         };
         let editor = Caller {
             iss: "https://auth.example.com".into(),
             sub: "editor-1".into(),
             role: None,
+            client_id: Some("test-client".into()),
         };
 
         let (_, admin_token) = create_invite(&conn, Role::Admin, "Owner", 24, "cli")
