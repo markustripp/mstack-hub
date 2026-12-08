@@ -14,6 +14,9 @@ services:
       MSTACK_URL: ${MSTACK_HUB_URL:?Set MSTACK_HUB_URL, e.g. https://hub.headcodecms.com}
       AUTH_ISSUERS: ${AUTH_ISSUERS:?Set AUTH_ISSUERS, e.g. https://auth.headcodecms.com/api/auth}
       MSTACK_HUB_SECRET: ${MSTACK_HUB_SECRET:-}
+      MSTACK_HUB_WEB_CLIENT_ID: ${MSTACK_HUB_WEB_CLIENT_ID:-}
+      MSTACK_HUB_ORG_NAME: ${MSTACK_HUB_ORG_NAME:-mstack Hub}
+      MSTACK_WEB_DIR: /app/web
       MSTACK_EVENT_URL: ${MSTACK_EVENT_URL:-}
       MSTACK_EVENT_SECRET: ${MSTACK_EVENT_SECRET:-}
       MSTACK_SESSION_MODE: ${MSTACK_SESSION_MODE:-stateless}

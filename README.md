@@ -4,7 +4,7 @@ Single-tenant internal MCP App Store — app catalog, role bundles, zero-PII onb
 
 > Architecture overview & screenshots: **[mstack.mext.at](https://mstack.mext.at)** · Core Rust MCP stack: **[`mstack`](https://github.com/markustripp/mstack)** · Flagship CMS: **[Headcode CMS](https://headcodecms.com)**
 
-Built in Rust (`axum`, `rmcp 3.11` with `skills-fs`, native embedded `turso 0.9`, multi-issuer JWKS `sub`-only auth).
+Built in Rust (`axum`, `rmcp 3.11` with `skills-fs`, native embedded `turso 0.9`, multi-issuer JWKS `sub`-only auth, embedded Vite + Tailwind + `shadcn/ui` SPA served directly from the same ~7 MiB container — no separate Vercel or Node server required).
 
 ## What it does (v0.1)
 
@@ -40,6 +40,9 @@ mstack-hub [serve | migrate
 - `MSTACK_HUB_SECRET` — Shared secret for `mstack-auth` calls to `/internal/role` and `/internal/resources`
 - `MSTACK_DATA_DIR` — Data directory for `hub.db` and `backups/` (default `./data`)
 - `MSTACK_SKILLS_DIR` — Directory containing MCP skills (default `./skills`)
+- `MSTACK_WEB_DIR` — Built Vite SPA directory served at `/` (default `./web/dist`, `/app/web` in Docker)
+- `MSTACK_HUB_WEB_CLIENT_ID` — Optional pre-registered OAuth 2.1 public `client_id` for the web UI (auto-registers via DCR if omitted)
+- `MSTACK_HUB_ORG_NAME` — Display name shown in the web UI and OAuth metadata (default `mstack Hub`)
 - `MSTACK_EVENT_URL` / `MSTACK_EVENT_SECRET` — Optional HMAC-SHA256 webhook receiver for outbox events
 
 ## Ecosystem

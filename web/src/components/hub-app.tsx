@@ -1,7 +1,4 @@
-'use client'
-
 import React, { useCallback, useMemo, useState } from 'react'
-import { useRouter } from 'next/navigation'
 import {
   ArrowLeft,
   Check,
@@ -30,8 +27,8 @@ import type {
   Bundle,
   MembersResult,
   MySetupResult,
-} from '@/lib/hub'
-import { mcpCall } from '@/lib/api-client'
+} from '@/types/hub'
+import { mcpCall } from '@/api/client'
 import { Checkbox } from './ui/checkbox'
 import { Markdown } from './markdown'
 
@@ -88,11 +85,14 @@ function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }
 export function InviteOnboarding({
   initialToken = '',
   orgName,
+  onRedeemed,
+  onSignOut,
 }: {
   initialToken?: string
   orgName: string
+  onRedeemed: () => void
+  onSignOut: () => void
 }) {
-  const router = useRouter()
   const [token, setToken] = useState(initialToken)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -104,8 +104,7 @@ export function InviteOnboarding({
     setError('')
     try {
       await mcpCall('invite_redeem', { token: token.trim() })
-      router.push('/')
-      router.refresh()
+      onRedeemed()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invite could not be redeemed.')
       setBusy(false)
@@ -152,11 +151,15 @@ export function InviteOnboarding({
             </button>
           </div>
         </form>
-        <form action="/auth/logout" method="post" className="mt-4 text-center">
-          <button type="submit" className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200">
+        <div className="mt-4 text-center">
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
+          >
             Sign out
           </button>
-        </form>
+        </div>
       </div>
     </div>
   )
@@ -166,10 +169,12 @@ export function HubApp({
   orgName,
   initialSetup,
   initialApps,
+  onSignOut,
 }: {
   orgName: string
   initialSetup: MySetupResult
   initialApps: AppSummary[]
+  onSignOut: () => void
 }) {
   const [setup, setSetup] = useState<MySetupResult>(initialSetup)
   const [apps, setApps] = useState<AppSummary[]>(initialApps)
@@ -325,15 +330,14 @@ export function HubApp({
               <Plus className="h-4 w-4" />
               <span className="hidden sm:inline">New App</span>
             </button>
-            <form action="/auth/logout" method="post">
-              <button
-                type="submit"
-                title="Sign out"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
-            </form>
+            <button
+              type="button"
+              onClick={onSignOut}
+              title="Sign out"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
           </div>
         </div>
       </header>

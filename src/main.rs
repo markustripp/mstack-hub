@@ -12,6 +12,7 @@ use mstack_hub::{
         mcp::{self, SessionMode},
         members::{self, Role},
         skills,
+        spa::{self, SpaAuthConfig},
     },
     router,
 };
@@ -135,8 +136,31 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
         internal_secret,
         skills: catalog,
     };
-    let auth = Auth::new("mstack Hub", &base_url, issuers, http);
-    let app = router(hub, auth, mode)?;
+    let org_name = env("MSTACK_HUB_ORG_NAME", "mstack Hub");
+    let auth = Auth::new(&org_name, &base_url, issuers.clone(), http.clone());
+    let mut app = router(hub, auth, mode)?;
+
+    if let Some(first_issuer) = issuers.first() {
+        let web_client_id = std::env::var("MSTACK_HUB_WEB_CLIENT_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| std::env::var("MSTACK_WEB_CLIENT_ID").ok());
+        let spa_auth = SpaAuthConfig::from_issuer_entry(
+            &org_name,
+            &base_url,
+            first_issuer,
+            web_client_id,
+            http,
+        );
+        app = app.merge(spa::auth_router(spa_auth));
+    }
+
+    let web_dir = PathBuf::from(env("MSTACK_WEB_DIR", "./web/dist"));
+    if let Some(spa_routes) = spa::router_if_present(&web_dir) {
+        tracing::info!(dir = %web_dir.display(), "serving embedded mstack-hub Vite SPA");
+        app = app.merge(spa_routes);
+    }
+
     mcp::serve(&host, &port, app).await
 }
 

@@ -1,4 +1,11 @@
 # syntax=docker/dockerfile:1.7
+FROM node:26-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json* ./
+RUN npm install --no-audit --no-fund
+COPY web ./
+RUN npm run build
+
 FROM rust:1.100-bookworm AS build
 WORKDIR /app
 
@@ -18,11 +25,12 @@ LABEL org.opencontainers.image.source="https://github.com/markustripp/mstack-hub
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && useradd -r -u 10001 -m mstack \
-  && mkdir -p /data /app/skills && chown -R mstack:mstack /data /app
+  && mkdir -p /data /app/skills /app/web && chown -R mstack:mstack /data /app
 COPY --from=build /usr/local/bin/mstack-hub /usr/local/bin/mstack-hub
+COPY --from=web /web/dist /app/web
 COPY skills /app/skills
 USER mstack
 WORKDIR /app
-ENV HOST=0.0.0.0 PORT=3080 MSTACK_DATA_DIR=/data MSTACK_SKILLS_DIR=/app/skills
+ENV HOST=0.0.0.0 PORT=3080 MSTACK_DATA_DIR=/data MSTACK_SKILLS_DIR=/app/skills MSTACK_WEB_DIR=/app/web
 EXPOSE 3080
 CMD ["mstack-hub", "serve"]
