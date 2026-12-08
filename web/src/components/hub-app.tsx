@@ -46,11 +46,13 @@ import { Textarea } from './ui/textarea'
 import { Markdown } from './markdown'
 
 const KIND_LABELS: Record<AppKind, string> = {
-  mcp: 'MCP',
-  webapp: 'Web-App',
-  'claude-app': 'Claude-App',
+  mcp: 'MCP Service',
+  webapp: 'App / Website',
+  'claude-app': 'Internal App',
   'external-mcp': 'External MCP',
 }
+
+type CatalogFilter = 'all' | 'mcp' | 'webapp' | 'external-mcp'
 
 function HealthBadge({ status }: { status: string }) {
   if (status === 'up') {
@@ -192,7 +194,7 @@ export function HubApp({
   const [setup, setSetup] = useState<MySetupResult>(initialSetup)
   const [apps, setApps] = useState<AppSummary[]>(initialApps)
   const [tab, setTab] = useState<'catalog' | 'setup' | 'access'>('catalog')
-  const [kindFilter, setKindFilter] = useState<'all' | AppKind>('all')
+  const [kindFilter, setKindFilter] = useState<CatalogFilter>('all')
   const [query, setQuery] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
@@ -273,21 +275,24 @@ export function HubApp({
   }, [isAdmin, notify])
 
   const counts = useMemo(() => {
-    const c: Record<'all' | AppKind, number> = {
+    const c: Record<CatalogFilter, number> = {
       all: apps.length,
       mcp: 0,
       webapp: 0,
-      'claude-app': 0,
       'external-mcp': 0,
     }
-    for (const a of apps) c[a.kind] = (c[a.kind] ?? 0) + 1
+    for (const a of apps) {
+      const bucket: CatalogFilter = a.kind === 'claude-app' ? 'webapp' : a.kind
+      c[bucket] = (c[bucket] ?? 0) + 1
+    }
     return c
   }, [apps])
 
   const filteredApps = useMemo(() => {
     const q = query.trim().toLowerCase()
     return apps.filter((a) => {
-      if (kindFilter !== 'all' && a.kind !== kindFilter) return false
+      const bucket: CatalogFilter = a.kind === 'claude-app' ? 'webapp' : a.kind
+      if (kindFilter !== 'all' && bucket !== kindFilter) return false
       if (!q) return true
       return (
         a.name.toLowerCase().includes(q) ||
@@ -411,7 +416,7 @@ export function HubApp({
           <div className="space-y-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap gap-1.5">
-                {(['all', 'mcp', 'webapp', 'claude-app', 'external-mcp'] as const).map((k) => (
+                {(['all', 'mcp', 'webapp', 'external-mcp'] as const).map((k) => (
                   <button
                     key={k}
                     type="button"
