@@ -29,7 +29,20 @@ import type {
   MySetupResult,
 } from '@/types/hub'
 import { mcpCall } from '@/api/client'
+import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  FieldTitle,
+} from './ui/field'
+import { Input } from './ui/input'
+import { Textarea } from './ui/textarea'
 import { Markdown } from './markdown'
 
 const KIND_LABELS: Record<AppKind, string> = {
@@ -1175,25 +1188,21 @@ function CreateAppPromptModal({
             with owner-only access guidance until a Hub admin publishes it to the organization.
           </p>
           <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg bg-zinc-950 px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-zinc-950"
-            >
+            <Button type="button" onClick={onClose}>
               Done
-            </button>
+            </Button>
           </div>
         </div>
       ) : (
-        <form onSubmit={submit} className="space-y-4">
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+        <form onSubmit={submit} className="space-y-5">
+          <FieldSet className="gap-2.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <FieldLegend variant="label" className="mb-0">
                 Components
-              </label>
-              <span className="text-[11px] text-zinc-400">Multi-select supported</span>
+              </FieldLegend>
+              <span className="text-xs text-muted-foreground">Multi-select</span>
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <FieldGroup data-slot="checkbox-group" className="gap-2">
               {(
                 [
                   ['mcp', 'MCP Service', 'Rust, Turso'],
@@ -1202,96 +1211,78 @@ function CreateAppPromptModal({
                 ] as const
               ).map(([k, title, subtitle]) => {
                 const active = components.includes(k)
+                const id = `component-${k}`
                 return (
-                  <button
+                  <FieldLabel
                     key={k}
-                    type="button"
-                    onClick={() => toggleComponent(k)}
-                    className={`flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition ${
-                      active
-                        ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
-                        : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800'
-                    }`}
+                    htmlFor={id}
+                    className="cursor-pointer has-[>[data-slot=field]]:rounded-xl *:data-[slot=field]:px-3.5 *:data-[slot=field]:py-3"
                   >
-                    <span className="inline-flex w-full items-center justify-between gap-1.5 text-xs font-medium">
-                      <span>{title}</span>
-                      {active && <Check className="h-3.5 w-3.5 shrink-0" />}
-                    </span>
-                    <span
-                      className={`text-[11px] ${
-                        active
-                          ? 'text-zinc-300 dark:text-zinc-600'
-                          : 'text-zinc-500 dark:text-zinc-400'
-                      }`}
-                    >
-                      {subtitle}
-                    </span>
-                  </button>
+                    <Field orientation="horizontal">
+                      <Checkbox
+                        id={id}
+                        checked={active}
+                        onCheckedChange={() => toggleComponent(k)}
+                      />
+                      <FieldContent className="gap-0.5">
+                        <FieldTitle>{title}</FieldTitle>
+                        <FieldDescription className="text-xs">{subtitle}</FieldDescription>
+                      </FieldContent>
+                    </Field>
+                  </FieldLabel>
                 )
               })}
-            </div>
-          </div>
+            </FieldGroup>
+          </FieldSet>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-              App Name
-            </label>
-            <input
+          <Field className="gap-1.5">
+            <FieldLabel htmlFor="new-app-name">App Name</FieldLabel>
+            <Input
+              id="new-app-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Inventory Watch"
               required
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-800 dark:bg-zinc-950"
             />
-          </div>
+          </Field>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-              What should it do?
-            </label>
-            <textarea
+          <Field className="gap-1.5">
+            <FieldLabel htmlFor="new-app-description">What should it do?</FieldLabel>
+            <Textarea
+              id="new-app-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
               required
               placeholder="Tracks warehouse stock across Salzburg & Vienna with low-stock alerts…"
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-800 dark:bg-zinc-950"
             />
-          </div>
+          </Field>
 
-          <label
-            htmlFor="register-draft"
-            className="flex cursor-pointer items-center gap-2.5 text-xs text-zinc-600 select-none dark:text-zinc-400"
-          >
+          <Field orientation="horizontal" className="items-center gap-2.5">
             <Checkbox
               id="register-draft"
               checked={registerDraft}
               onCheckedChange={(checked) => setRegisterDraft(checked === true)}
             />
-            <span>
+            <FieldLabel
+              htmlFor="register-draft"
+              className="cursor-pointer text-xs font-normal text-muted-foreground"
+            >
               Reserve private draft in the catalog right away (visible only to you &amp; Hub admins)
-            </span>
-          </label>
+            </FieldLabel>
+          </Field>
 
-          {error && <p className="text-xs text-red-600">{error}</p>}
+          {error && <p className="text-xs text-destructive">{error}</p>}
 
           <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-zinc-200 px-3.5 py-2 text-sm text-zinc-700 dark:border-zinc-800 dark:text-zinc-300"
-            >
+            <Button type="button" variant="outline" onClick={onClose}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-white dark:text-zinc-950"
-            >
+            </Button>
+            <Button type="submit" disabled={busy}>
               <Terminal className="h-4 w-4" />
               {busy ? 'Generating…' : 'Generate Starter Prompt'}
-            </button>
+            </Button>
           </div>
         </form>
       )}
