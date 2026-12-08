@@ -280,10 +280,10 @@ pub struct MySetupResult {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct CreateAppPromptParams {
-    /// Primary kind (`mcp` | `webapp` | `claude-app`). Optional when `components` is provided.
+    /// Primary catalog kind (`mcp` | `webapp`). Optional when `components` is provided.
     #[serde(default)]
     pub kind: Option<String>,
-    /// Optional multi-select components (any combination of `mcp`, `webapp`, `claude-app`).
+    /// Multi-select components: any combination of `mcp`, `internal-app`, and `website` (legacy aliases `webapp` and `claude-app` are also accepted).
     #[serde(default)]
     pub components: Vec<String>,
     pub name: String,

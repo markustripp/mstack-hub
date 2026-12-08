@@ -1109,9 +1109,9 @@ function CreateAppPromptModal({
   onClose: () => void
   onCreated: () => Promise<void>
 }) {
-  const [components, setComponents] = useState<Array<'mcp' | 'webapp' | 'claude-app'>>([
+  const [components, setComponents] = useState<Array<'mcp' | 'internal-app' | 'website'>>([
     'mcp',
-    'webapp',
+    'internal-app',
   ])
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -1124,7 +1124,7 @@ function CreateAppPromptModal({
     registered_draft: boolean
   } | null>(null)
 
-  const toggleComponent = (c: 'mcp' | 'webapp' | 'claude-app') => {
+  const toggleComponent = (c: 'mcp' | 'internal-app' | 'website') => {
     setComponents((cur) => {
       if (cur.includes(c)) {
         if (cur.length === 1) return cur
@@ -1134,11 +1134,7 @@ function CreateAppPromptModal({
     })
   }
 
-  const primaryKind = components.includes('mcp')
-    ? 'mcp'
-    : components.includes('webapp')
-      ? 'webapp'
-      : 'claude-app'
+  const primaryKind = components.includes('mcp') ? 'mcp' : 'webapp'
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -1159,7 +1155,7 @@ function CreateAppPromptModal({
   }
 
   return (
-    <ModalShell title="Create New Internal App" onClose={onClose}>
+    <ModalShell title="Create New App" onClose={onClose}>
       {result ? (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
@@ -1197,28 +1193,39 @@ function CreateAppPromptModal({
               </label>
               <span className="text-[11px] text-zinc-400">Multi-select supported</span>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               {(
                 [
-                  ['mcp', 'Rust MCP Service'],
-                  ['webapp', 'Next.js Web-App'],
-                  ['claude-app', 'Claude App'],
+                  ['mcp', 'MCP Service', 'Rust, Turso'],
+                  ['internal-app', 'Internal App', 'Vite, shadcn/ui'],
+                  ['website', 'Website / E-Commerce', 'Next.js, SEO'],
                 ] as const
-              ).map(([k, label]) => {
+              ).map(([k, title, subtitle]) => {
                 const active = components.includes(k)
                 return (
                   <button
                     key={k}
                     type="button"
                     onClick={() => toggleComponent(k)}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
+                    className={`flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2.5 text-left transition ${
                       active
                         ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
                         : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800'
                     }`}
                   >
-                    {active && <Check className="h-3.5 w-3.5 shrink-0" />}
-                    <span>{label}</span>
+                    <span className="inline-flex w-full items-center justify-between gap-1.5 text-xs font-medium">
+                      <span>{title}</span>
+                      {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                    </span>
+                    <span
+                      className={`text-[11px] ${
+                        active
+                          ? 'text-zinc-300 dark:text-zinc-600'
+                          : 'text-zinc-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      {subtitle}
+                    </span>
                   </button>
                 )
               })}

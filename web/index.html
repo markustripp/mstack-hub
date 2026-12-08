@@ -4,6 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>mstack Hub</title>
+    <script>
+      (function () {
+        var mq = window.matchMedia("(prefers-color-scheme: dark)");
+        var sync = function () {
+          document.documentElement.classList.toggle("dark", mq.matches);
+        };
+        sync();
+        mq.addEventListener("change", sync);
+      })();
+    </script>
   </head>
   <body class="min-h-screen bg-zinc-50 text-zinc-950 antialiased dark:bg-zinc-950 dark:text-zinc-50">
     <div id="root"></div>

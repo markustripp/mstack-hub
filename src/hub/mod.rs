@@ -762,7 +762,7 @@ impl Hub {
     }
 
     #[tool(
-        description = "Generate a guided starter prompt to build a new internal MCP service (mstack Rust), Next.js Web App, or Claude Desktop App (@ui-sdk/web). Optionally pre-registers a private draft in the catalog."
+        description = "Generate a guided starter prompt to build a new MCP Service (Rust, Turso), Internal App (Vite, shadcn/ui), and/or Website / E-Commerce (Next.js, SEO). Optionally pre-registers a private draft in the catalog."
     )]
     async fn create_app_prompt(
         &self,
@@ -776,34 +776,46 @@ impl Hub {
         let caller = access.caller;
         access
             .run(async {
-                let mut components: Vec<String> = normalize_list(params.components);
-                if components.is_empty() {
+                let mut raw_components: Vec<String> = normalize_list(params.components);
+                if raw_components.is_empty() {
                     if let Some(k) = params
                         .kind
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        components.push(k.to_string());
+                        raw_components.push(k.to_string());
                     } else {
-                        components.push("mcp".into());
+                        raw_components.push("mcp".into());
                     }
                 }
-                for c in &components {
-                    if !matches!(c.as_str(), "mcp" | "webapp" | "claude-app") {
-                        return Err(refused(format!(
-                            "Invalid component '{c}'. Use any combination of 'mcp', 'webapp', and 'claude-app'."
-                        )));
-                    }
+                let mut normalized = Vec::new();
+                for c in &raw_components {
+                    let mapped = match c.as_str() {
+                        "mcp" => "mcp",
+                        "internal-app" | "claude-app" => "internal-app",
+                        "website" | "webapp" => "website",
+                        _ => {
+                            return Err(refused(format!(
+                                "Invalid component '{c}'. Use any combination of 'mcp', 'internal-app', and 'website'."
+                            )));
+                        }
+                    };
+                    normalized.push(mapped);
                 }
-                // Keep canonical display order: mcp -> webapp -> claude-app.
+                // Keep canonical display order: mcp -> internal-app -> website.
                 let mut ordered = Vec::new();
-                for c in ["mcp", "webapp", "claude-app"] {
-                    if components.iter().any(|x| x == c) {
+                for c in ["mcp", "internal-app", "website"] {
+                    if normalized.contains(&c) {
                         ordered.push(c.to_string());
                     }
                 }
-                let primary_kind = ordered.first().cloned().unwrap_or_else(|| "mcp".into());
+                // Map to the catalog `apps.kind` CHECK constraint without requiring a DB migration.
+                let primary_kind = if ordered.iter().any(|c| c == "mcp") {
+                    "mcp".to_string()
+                } else {
+                    "webapp".to_string()
+                };
 
                 let name = params.name.trim();
                 if name.is_empty() {
@@ -2210,53 +2222,53 @@ fn build_starter_prompt(
     hub_url: &str,
 ) -> String {
     let has_mcp = components.iter().any(|c| c == "mcp");
-    let has_webapp = components.iter().any(|c| c == "webapp");
-    let has_claude = components.iter().any(|c| c == "claude-app");
+    let has_internal_app = components.iter().any(|c| c == "internal-app");
+    let has_website = components.iter().any(|c| c == "website");
 
     let stack_summary = components
         .iter()
         .map(|c| match c.as_str() {
-            "mcp" => "Rust MCP Service (mstack)",
-            "webapp" => "Next.js 16 Web-App",
-            "claude-app" => "Claude App",
+            "mcp" => "MCP Service (Rust, Turso)",
+            "internal-app" => "Internal App (Vite, shadcn/ui)",
+            "website" => "Website / E-Commerce (Next.js, SEO)",
             other => other,
         })
         .collect::<Vec<_>>()
         .join(" + ");
 
     let mut out = format!(
-        "Build a new internal app named '{name}' (slug: `{slug}`) using: {stack_summary}.\n\
+        "Build a new app named '{name}' (slug: `{slug}`) using: {stack_summary}.\n\
          Goal: {description}\n\n\
          Before writing code, confirm access defaults with the owner:\n\
          - Should access start restricted to the owner (with an `admin` role) until ready for the org?\n\
-         - Which roles should the app expose (e.g. `viewer`, `editor`, `admin`) and are any routes open to all signed-in users or restricted at the network layer (company IP / VPN)?\n\n\
+         - Which roles should the app expose (e.g. `viewer`, `editor`, `admin`) and are any routes public or restricted at the network layer (company IP / VPN)?\n\n\
          Requirements:\n"
     );
 
     let mut step = 1;
     if has_mcp {
         out.push_str(&format!(
-            "{step}. **Rust MCP Backend (`mstack`):** Clone `https://github.com/markustripp/mstack` (`services/template`) with `axum`, `rmcp 3.11` (`skills-fs`), embedded `turso 0.9`, multi-issuer JWKS auth (`src/kit/auth.rs`), and `/health`. Enforce deny-by-default via `caller.role` (from the `mstack-hub`-issued JWT claim) with local `members` fallback, and ship at least one `skills/<domain>/SKILL.md`.\n"
+            "{step}. **MCP Service (`mstack` Rust + Turso):** Start from `https://github.com/markustripp/mstack` (`services/template`) with `axum`, `rmcp 3.11` (`skills-fs`), embedded `turso 0.9`, multi-issuer JWKS auth (`src/kit/auth.rs`), zero-PII tool audit logging (`audit::begin`), strict Clippy lints (`unwrap_used`/`expect_used`/`panic`/`todo = \"deny\"`), and `/health`. Enforce deny-by-default via `caller.role` (with local `members` fallback) and ship at least one `skills/<domain>/SKILL.md`.\n"
         ));
         step += 1;
     }
 
-    if has_webapp {
+    if has_internal_app {
         if has_mcp {
             out.push_str(&format!(
-                "{step}. **Next.js 16 Frontend (`web/`):** In the same repo under `web/` (own `package.json` + `pnpm-workspace.yaml`), build a clean Next.js 16 + Tailwind / shadcn-style UI. Authenticate via Better Auth OAuth 2.1 + PKCE (`httpOnly` cookies) and call this service's stateless `/mcp` tools directly with the signed-in user's token (no extra REST layer, no long-lived API keys).\n"
+                "{step}. **Internal App (`web/` — Vite + shadcn/ui):** In the same repo under `web/`, build a clean React + Vite + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`) + TanStack Query UI with strict ESLint guardrails (no `useEffect` in UI components, all `fetch` calls isolated in `src/api/`). Serve the built SPA directly from the Rust service via `src/kit/spa.rs` (same-origin `/auth/*` OAuth 2.1 PKCE cookies) and call `/mcp` directly with the signed-in user's token — zero extra frontend container and no long-lived API keys.\n"
             ));
         } else {
             out.push_str(&format!(
-                "{step}. **Next.js 16 Web-App:** Build a clean Next.js 16 (App Router + Tailwind / shadcn-style UI) web app using Better Auth OAuth 2.1 + PKCE (`httpOnly` cookies). Talk to existing internal `mstack` MCP services using the signed-in user's OAuth access token (never store long-lived admin API keys).\n"
+                "{step}. **Internal App (Vite + shadcn/ui):** Build a clean React + Vite + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`) + TanStack Query UI with strict ESLint guardrails (no `useEffect` in UI components, all `fetch` calls isolated in `src/api/`). Authenticate via Better Auth OAuth 2.1 + PKCE and call existing internal `mstack` MCP services using the signed-in user's access token (never store long-lived admin API keys).\n"
             ));
         }
         step += 1;
     }
 
-    if has_claude {
+    if has_website {
         out.push_str(&format!(
-            "{step}. **Claude App:** Provide a crisp interactive Claude UI prompt/template that reads live data via connected MCP connectors (never mock data, never publish internal snapshots publicly).\n"
+            "{step}. **Website / E-Commerce (Next.js + SEO):** Build a fast Next.js (App Router, SSR/`'use cache'`, structured metadata/SEO, Tailwind + `shadcn/ui`) public storefront or website. Keep public read paths cached and fast, and connect any dynamic or editorial data cleanly to your `mstack` MCP backend.\n"
         ));
         step += 1;
     }
@@ -2465,5 +2477,26 @@ mod tests {
         let cmd = build_install_commands(&app).unwrap();
         assert!(cmd.claude_code.contains("https://api.headcodecms.com/mcp"));
         assert!(cmd.codex.contains("headcode-www"));
+    }
+
+    #[test]
+    fn starter_prompt_covers_new_components() {
+        let components = vec![
+            "mcp".to_string(),
+            "internal-app".to_string(),
+            "website".to_string(),
+        ];
+        let prompt = build_starter_prompt(
+            &components,
+            "Inventory Watch",
+            "inventory-watch",
+            "Track warehouse stock",
+            "https://hub.headcodecms.com",
+        );
+        assert!(prompt.contains("MCP Service (Rust, Turso)"));
+        assert!(prompt.contains("Internal App (Vite, shadcn/ui)"));
+        assert!(prompt.contains("Website / E-Commerce (Next.js, SEO)"));
+        assert!(prompt.contains("src/kit/spa.rs"));
+        assert!(prompt.contains("https://hub.headcodecms.com/mcp"));
     }
 }
