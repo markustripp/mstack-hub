@@ -4,11 +4,12 @@ Single-tenant internal MCP App Store — app catalog, role bundles, zero-PII onb
 
 > Architecture overview & screenshots: **[mstack.mext.at](https://mstack.mext.at)** · Core Rust MCP stack: **[`mstack`](https://github.com/markustripp/mstack)** · Flagship CMS: **[Headcode CMS](https://headcodecms.com)**
 
-Built in Rust (`axum`, `rmcp 3.11` with `skills-fs`, native embedded `turso 0.9`, multi-issuer JWKS `sub`-only auth, embedded Vite + Tailwind + `shadcn/ui` SPA served directly from the same ~7 MiB container — no separate Vercel or Node server required).
+Built in Rust (`axum`, `rmcp 3.11` with `skills-fs`, native embedded `turso 0.9`, multi-issuer JWKS `sub`-only auth, zero-PII `mstack::audit` tool logs, embedded Vite + Tailwind v4 + `shadcn/ui` `--base ui-sdk` SPA served directly from the same ~6 MiB container — no separate Vercel or Node server required).
 
-## What it does (v0.1)
+## What it does (v0.2)
 
-- **App Catalog (`private` -> `public`):** Register internal `mcp` services, `webapp`s, `claude-app`s (`@ui-sdk/web`), and `external-mcp` SaaS connectors with `usage_md`, app-defined `roles`, tags, and passive 60s `/health` checks.
+- **App Catalog (`private` -> `public`):** Register internal **MCP Services** (`Rust, Turso`), **Internal Apps** (`Vite, shadcn/ui`), **Websites / E-Commerce** (`Next.js, SEO`), and **External MCP** SaaS connectors with `usage_md`, app-defined `roles`, tags, and passive 60s `/health` checks.
+- **Guided App Creation:** Multi-select **MCP Service**, **Internal App**, and/or **Website / E-Commerce** to generate a guardrailed starter prompt aligned to the `mstack` architecture and reserve a `private` draft right away.
 - **Role Bundles & Overrides:** Group apps + roles into bundles (e.g. `marketing`, `engineering`), assign bundles to users or one-time invites, and apply per-user `allow`/`deny` overrides with optional `expires_in_hours` (just-in-time access).
 - **Zero-PII Onboarding & Access Requests:** Identify callers strictly by `(iss, sub)`. Onboard teammates with hashed one-time invite tokens (`invite_create` / `invite_redeem`). Team members see all `public` company apps, copy ready-to-run MCP commands via `my_setup`, and request missing access via `access_request_create`.
 - **Optional `mstack-auth` Bridge:** Exposes secret-guarded `/internal/role` and `/internal/resources` so `mstack-auth` can auto-discover internal MCP resources and embed the user's effective `role` into RFC 9068 access tokens. Standalone `mstack` services stay 100% standalone-compatible.

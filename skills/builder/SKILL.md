@@ -1,21 +1,21 @@
 ---
 name: builder
-description: Guide team members through creating a new internal MCP service, Next.js web app, or Claude Desktop app and registering it in the catalog.
+description: Guide team members through creating a new MCP Service (Rust, Turso), Internal App (Vite, shadcn/ui), and/or Website / E-Commerce (Next.js, SEO) and registering it in the catalog.
 ---
 
-# Building & Publishing Internal Apps
+# Building & Publishing Apps
 
-Every team member can draft new internal apps privately and request company-wide publication once ready.
+Every team member can draft new apps privately and request company-wide publication once ready.
 
 ## Workflow
 
 1. **Clarify access defaults first:**
    Before generating a new app, ask the owner briefly:
    - Should the app start **owner-only** (with an `admin` role) until ready for the organization?
-   - Which roles should it define (`viewer`, `editor`, `admin`), and are any routes accessible to all signed-in users or restricted at the network layer (company IP / VPN)?
+   - Which roles should it define (`viewer`, `editor`, `admin`), and are any routes public or restricted at the network layer (company IP / VPN)?
 2. **Generate a starter prompt + draft entry:**
    Call `create_app_prompt` with:
-   - `kind`: `"mcp"` (Rust service on `markustripp/mstack`), `"webapp"` (Next.js 16 App Router), or `"claude-app"`
+   - `components`: any combination of `"mcp"` (**MCP Service** — Rust, Turso on `markustripp/mstack`), `"internal-app"` (**Internal App** — embedded Vite + `shadcn/ui` SPA via `src/kit/spa.rs`), and `"website"` (**Website / E-Commerce** — Next.js + SEO)
    - `name` and short `description`
    - `register_draft: true` (default) to reserve the slug as a `private` draft visible only to the creator and Hub admins.
 3. **Iterate privately:**
