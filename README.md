@@ -44,6 +44,7 @@ mstack-hub [serve | migrate
 - `MSTACK_WEB_DIR` — Built Vite SPA directory served at `/` (default `./web/dist`, `/app/web` in Docker)
 - `MSTACK_HUB_WEB_CLIENT_ID` — Optional pre-registered OAuth 2.1 public `client_id` for the web UI (auto-registers via DCR if omitted)
 - `MSTACK_HUB_ORG_NAME` — Display name shown in the web UI and OAuth metadata (default `mstack Hub`)
+- `MSTACK_HUB_THEME_CSS` — Optional path to a mounted CSS file served at `/theme.css` to override `shadcn/ui` tokens (e.g. corporate brand theme) without forking
 - `MSTACK_EVENT_URL` / `MSTACK_EVENT_SECRET` — Optional HMAC-SHA256 webhook receiver for outbox events
 
 ## Ecosystem

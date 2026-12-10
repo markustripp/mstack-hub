@@ -155,6 +155,14 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
         app = app.merge(spa::auth_router(spa_auth));
     }
 
+    let theme_css = std::env::var("MSTACK_HUB_THEME_CSS")
+        .ok()
+        .or_else(|| std::env::var("MSTACK_THEME_CSS").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    app = app.merge(spa::theme_router(theme_css));
+
     let web_dir = PathBuf::from(env("MSTACK_WEB_DIR", "./web/dist"));
     if let Some(spa_routes) = spa::router_if_present(&web_dir) {
         tracing::info!(dir = %web_dir.display(), "serving embedded mstack-hub Vite SPA");

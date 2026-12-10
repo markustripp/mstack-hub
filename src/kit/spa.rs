@@ -43,6 +43,50 @@ pub fn router_if_present(dir: impl AsRef<Path>) -> Option<Router> {
     dir.join("index.html").is_file().then(|| router(dir))
 }
 
+/// Serves `GET /theme.css` from an optional mounted CSS file (e.g. `MSTACK_THEME_CSS`).
+/// Returns an empty `200 OK` stylesheet when unset so SPAs can load `/theme.css` unconditionally
+/// and override `shadcn/ui` CSS variables at runtime without forking the image.
+pub fn theme_router(path: Option<PathBuf>) -> Router {
+    let path = Arc::new(path);
+    Router::new().route(
+        "/theme.css",
+        get(move |method: Method| {
+            let path = Arc::clone(&path);
+            async move { serve_theme(path.as_deref(), method == Method::HEAD).await }
+        }),
+    )
+}
+
+async fn serve_theme(path: Option<&Path>, head_only: bool) -> Response {
+    if let Some(p) = path
+        && p.is_file()
+    {
+        return serve_file(p, head_only, false).await;
+    }
+    let default_css = b"/* default theme */\n";
+    let body = if head_only {
+        Body::empty()
+    } else {
+        Body::from(&default_css[..])
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/css; charset=utf-8"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&default_css.len().to_string()) {
+        headers.insert(header::CONTENT_LENGTH, hv);
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
 async fn serve_spa(root: &Path, method: Method, uri: Uri) -> Response {
     if method != Method::GET && method != Method::HEAD {
         return StatusCode::NOT_FOUND.into_response();
@@ -786,6 +830,28 @@ mod tests {
         let post_res = serve_spa(&dir, Method::POST, "/apps".parse().unwrap()).await;
         assert_eq!(post_res.status(), StatusCode::NOT_FOUND);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn serves_default_and_custom_theme_css() {
+        let default_res = serve_theme(None, false).await;
+        assert_eq!(default_res.status(), StatusCode::OK);
+        assert_eq!(
+            default_res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/css; charset=utf-8"
+        );
+
+        let dir = std::env::temp_dir().join(format!("mstack-theme-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("spectrum.css");
+        std::fs::write(&file, ":root { --primary: #0265dc; }\n").unwrap();
+        let custom_res = serve_theme(Some(&file), false).await;
+        assert_eq!(custom_res.status(), StatusCode::OK);
+        assert_eq!(
+            custom_res.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/css; charset=utf-8"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

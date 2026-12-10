@@ -975,7 +975,7 @@ impl Hub {
     }
 
     #[tool(
-        description = "List access requests. Admins see all requests (filterable by status); regular members see their own requests.",
+        description = "List access requests. Hub admins see all requests (filterable by status); members see their own requests and requests for apps they own.",
         annotations(read_only_hint = true)
     )]
     async fn access_requests_list(
@@ -993,9 +993,12 @@ impl Hub {
                 let conn = self.db.connect().map_err(internal)?;
                 let mut rows = conn
                     .query(
-                        "SELECT id, iss, sub, requester_label, app_slug, requested_role, reason, \
-                         status, resolved_by, resolved_at, resolution_note, created_at \
-                         FROM access_requests ORDER BY created_at DESC LIMIT 200",
+                        "SELECT r.id, r.iss, r.sub, r.requester_label, r.app_slug, r.requested_role, r.reason, \
+                         r.status, r.resolved_by, r.resolved_at, r.resolution_note, r.created_at, \
+                         COALESCE(a.owner_sub, '') \
+                         FROM access_requests r \
+                         LEFT JOIN apps a ON a.slug = r.app_slug \
+                         ORDER BY r.created_at DESC LIMIT 200",
                         (),
                     )
                     .await
@@ -1007,7 +1010,10 @@ impl Hub {
                     let iss: String = row.get(1).map_err(internal)?;
                     let sub: String = row.get(2).map_err(internal)?;
                     let status: String = row.get(7).map_err(internal)?;
-                    if !is_admin && (iss != caller.iss || sub != caller.sub) {
+                    let owner_sub: String = row.get(12).map_err(internal)?;
+                    let is_self = iss == caller.iss && sub == caller.sub;
+                    let is_owner = !owner_sub.is_empty() && owner_sub == caller.sub;
+                    if !is_admin && !is_self && !is_owner {
                         continue;
                     }
                     if let Some(sf) = status_filter
@@ -1037,7 +1043,7 @@ impl Hub {
     }
 
     #[tool(
-        description = "Approve or deny a pending access request. Approving automatically creates the per-user allow grant (with optional expires_in_hours). Admin only."
+        description = "Approve or deny a pending access request. Allowed for Hub admins or the app's owner (non-admin owners cannot approve their own requests). Approving automatically creates the per-user allow grant (with optional expires_in_hours)."
     )]
     async fn access_request_resolve(
         &self,
@@ -1049,8 +1055,8 @@ impl Hub {
             .await?
             .with_target(&params.request_id)
             .with_approval(ApprovalMode::HubApproval);
-        access.require(Role::Admin, "resolve access requests")?;
-        let caller = access.caller;
+        access.require(Role::Editor, "resolve access requests")?;
+        let (caller, is_admin) = (access.caller, access.is_admin());
         access
             .run(async {
                 let new_status = match params.decision.as_str() {
@@ -1062,8 +1068,11 @@ impl Hub {
                 let conn = self.db.connect().map_err(internal)?;
                 let mut rows = conn
                     .query(
-                        "SELECT id, iss, sub, requester_label, app_slug, requested_role, reason, status, created_at \
-                         FROM access_requests WHERE id = ?1",
+                        "SELECT r.id, r.iss, r.sub, r.requester_label, r.app_slug, r.requested_role, r.reason, \
+                         r.status, r.created_at, COALESCE(a.owner_sub, '') \
+                         FROM access_requests r \
+                         LEFT JOIN apps a ON a.slug = r.app_slug \
+                         WHERE r.id = ?1",
                         [params.request_id.as_str()],
                     )
                     .await
@@ -1083,7 +1092,17 @@ impl Hub {
                 let reason: String = row.get(6).map_err(internal)?;
                 let current_status: String = row.get(7).map_err(internal)?;
                 let created_at: String = row.get(8).map_err(internal)?;
+                let owner_sub: String = row.get(9).map_err(internal)?;
                 drop(rows);
+
+                authorize_access_request_resolution(
+                    is_admin,
+                    &owner_sub,
+                    &caller.iss,
+                    &caller.sub,
+                    &iss,
+                    &sub,
+                )?;
 
                 if current_status != "pending" {
                     return Err(refused(format!(
@@ -2279,6 +2298,30 @@ fn build_starter_prompt(
     out
 }
 
+fn authorize_access_request_resolution(
+    is_admin: bool,
+    owner_sub: &str,
+    caller_iss: &str,
+    caller_sub: &str,
+    req_iss: &str,
+    req_sub: &str,
+) -> Result<(), ErrorData> {
+    if is_admin {
+        return Ok(());
+    }
+    if owner_sub.is_empty() || owner_sub != caller_sub {
+        return Err(refused(
+            "Only a Hub admin or the app owner can resolve this access request.",
+        ));
+    }
+    if caller_iss == req_iss && caller_sub == req_sub {
+        return Err(refused(
+            "App owners cannot approve or deny their own access request.",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_slug(raw: &str) -> Result<String, ErrorData> {
     let s = raw.trim().to_ascii_lowercase();
     if s.is_empty() || s.len() > 64 {
@@ -2498,5 +2541,29 @@ mod tests {
         assert!(prompt.contains("Website / E-Commerce (Next.js, SEO)"));
         assert!(prompt.contains("src/kit/spa.rs"));
         assert!(prompt.contains("https://hub.headcodecms.com/mcp"));
+    }
+
+    #[test]
+    fn owner_can_resolve_others_but_not_own_access_request() {
+        let iss = "https://auth.example.com/api/auth";
+        assert!(
+            authorize_access_request_resolution(true, "owner-1", iss, "admin-1", iss, "user-1")
+                .is_ok()
+        );
+        assert!(
+            authorize_access_request_resolution(false, "owner-1", iss, "owner-1", iss, "user-1")
+                .is_ok()
+        );
+        assert!(
+            authorize_access_request_resolution(false, "owner-1", iss, "owner-1", iss, "owner-1")
+                .is_err()
+        );
+        assert!(
+            authorize_access_request_resolution(false, "owner-1", iss, "other-2", iss, "user-1")
+                .is_err()
+        );
+        assert!(
+            authorize_access_request_resolution(false, "", iss, "other-2", iss, "user-1").is_err()
+        );
     }
 }

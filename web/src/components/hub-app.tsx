@@ -217,6 +217,10 @@ export function HubApp({
   const [editingApp, setEditingApp] = useState<AppDetail['app'] | null>(null)
 
   const isAdmin = setup.hub_role === 'admin'
+  const ownedSlugs = useMemo(
+    () => new Set(apps.filter((a) => a.owner_sub === setup.sub).map((a) => a.slug)),
+    [apps, setup.sub],
+  )
 
   const notify = useCallback((msg: string) => {
     setToast(msg)
@@ -850,7 +854,9 @@ export function HubApp({
                               {req.reason ? ` — “${req.reason}”` : ''}
                             </p>
                           </div>
-                          {isAdmin && req.status === 'pending' && (
+                          {req.status === 'pending' &&
+                            (isAdmin ||
+                              (ownedSlugs.has(req.app_slug) && req.sub !== setup.sub)) && (
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
