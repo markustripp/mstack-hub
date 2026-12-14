@@ -405,7 +405,7 @@ pub fn auth_router(cfg: SpaAuthConfig) -> Router {
         .route("/auth/login", get(auth_login))
         .route("/auth/callback", get(auth_callback))
         .route("/auth/token", get(auth_token))
-        .route("/auth/logout", post(auth_logout))
+        .route("/auth/logout", post(auth_logout).get(auth_logout_redirect))
         .route("/auth/config", get(auth_config))
         .with_state(state)
 }
@@ -574,12 +574,31 @@ async fn auth_token(State(state): State<SpaAuthState>, headers: HeaderMap) -> Re
         .into_response()
 }
 
+fn auth_logout_url(issuer: &str, base_url: &str) -> String {
+    let trimmed = issuer.trim_end_matches('/');
+    let auth_origin = trimmed.strip_suffix("/api/auth").unwrap_or(trimmed);
+    format!("{auth_origin}/logout?redirect={}", url_encode(base_url))
+}
+
 async fn auth_logout(State(state): State<SpaAuthState>) -> Response {
+    let logout_url = auth_logout_url(&state.0.issuer, &state.0.base_url);
     let mut response = (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({ "ok": true })),
+        Json(json!({ "ok": true, "logout_url": logout_url })),
     )
         .into_response();
+    clear_cookie(&mut response, COOKIE_OAUTH, state.0.secure_cookies);
+    clear_cookie(&mut response, COOKIE_ACCESS, state.0.secure_cookies);
+    clear_cookie(&mut response, COOKIE_REFRESH, state.0.secure_cookies);
+    response
+}
+
+async fn auth_logout_redirect(State(state): State<SpaAuthState>) -> Response {
+    let logout_url = auth_logout_url(&state.0.issuer, &state.0.base_url);
+    let mut response = Redirect::to(&logout_url).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     clear_cookie(&mut response, COOKIE_OAUTH, state.0.secure_cookies);
     clear_cookie(&mut response, COOKIE_ACCESS, state.0.secure_cookies);
     clear_cookie(&mut response, COOKIE_REFRESH, state.0.secure_cookies);
@@ -789,6 +808,21 @@ mod tests {
         assert_eq!(sanitize_return_to(Some("//evil.com")), "/");
         assert_eq!(sanitize_return_to(Some("https://evil.com")), "/");
         assert_eq!(sanitize_return_to(None), "/");
+    }
+
+    #[test]
+    fn builds_auth_logout_url() {
+        assert_eq!(
+            auth_logout_url(
+                "https://auth.example.com/api/auth",
+                "https://hub.example.com"
+            ),
+            "https://auth.example.com/logout?redirect=https%3A%2F%2Fhub.example.com"
+        );
+        assert_eq!(
+            auth_logout_url("http://localhost:3081/api/auth/", "http://localhost:3080"),
+            "http://localhost:3081/logout?redirect=http%3A%2F%2Flocalhost%3A3080"
+        );
     }
 
     #[tokio::test]

@@ -122,6 +122,11 @@ CREATE TABLE IF NOT EXISTS invite_bundles (
 );
 ";
 
+pub const MIGRATION_USAGE_SQL: &str = "
+ALTER TABLE apps ADD COLUMN usage_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE apps ADD COLUMN last_used_at TEXT;
+";
+
 const VALID_KINDS: [&str; 4] = ["mcp", "webapp", "claude-app", "external-mcp"];
 const VALID_VISIBILITIES: [&str; 2] = ["private", "public"];
 const VALID_STATUSES: [&str; 3] = ["draft", "live", "deprecated"];
@@ -326,6 +331,8 @@ impl Hub {
                         owner_sub: app.owner_sub,
                         health_status: app.health_status,
                         health_checked_at: app.health_checked_at,
+                        usage_count: app.usage_count,
+                        last_used_at: app.last_used_at,
                         my_role,
                         has_access,
                     });
@@ -1935,6 +1942,18 @@ pub async fn effective_role_for_resource(
     Ok((Some(app_slug), role))
 }
 
+/// Increments the aggregate, zero-PII usage counter and `last_used_at` timestamp for an app.
+/// Called when `mstack-auth` successfully resolves an authorized role for the app's MCP resource.
+pub async fn record_app_usage(conn: &Connection, app_slug: &str) -> Result<()> {
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE apps SET usage_count = usage_count + 1, last_used_at = ?1 WHERE slug = ?2",
+        (now.as_str(), app_slug),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Lists all active internal MCP resource URLs so `mstack-auth` can auto-register them.
 pub async fn list_live_mcp_resources(conn: &Connection) -> Result<Vec<String>> {
     let mut rows = conn
@@ -2092,7 +2111,7 @@ async fn load_all_apps(conn: &Connection) -> Result<Vec<AppRecord>> {
         .query(
             "SELECT slug, name, tagline, kind, visibility, status, url, health_url, \
              mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub, \
-             health_status, health_checked_at, created_at, updated_at \
+             health_status, health_checked_at, usage_count, last_used_at, created_at, updated_at \
              FROM apps ORDER BY visibility DESC, name ASC",
             (),
         )
@@ -2109,7 +2128,7 @@ async fn load_app(conn: &Connection, slug: &str) -> Result<Option<AppRecord>> {
         .query(
             "SELECT slug, name, tagline, kind, visibility, status, url, health_url, \
              mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub, \
-             health_status, health_checked_at, created_at, updated_at \
+             health_status, health_checked_at, usage_count, last_used_at, created_at, updated_at \
              FROM apps WHERE slug = ?1",
             [slug],
         )
@@ -2140,8 +2159,10 @@ fn row_to_app(row: &turso::Row) -> Result<AppRecord> {
         owner_sub: row.get(13)?,
         health_status: row.get(14)?,
         health_checked_at: row.get(15)?,
-        created_at: row.get(16)?,
-        updated_at: row.get(17)?,
+        usage_count: row.get(16)?,
+        last_used_at: row.get(17)?,
+        created_at: row.get(18)?,
+        updated_at: row.get(19)?,
         my_role: None,
         has_access: false,
     })
@@ -2439,6 +2460,13 @@ mod tests {
         assert_eq!(app.as_deref(), Some("headcode-www"));
         assert_eq!(role.as_deref(), Some("editor"));
 
+        // Zero-PII usage counter increments and sets last_used_at.
+        record_app_usage(&conn, "headcode-www").await.unwrap();
+        record_app_usage(&conn, "headcode-www").await.unwrap();
+        let tracked = load_app(&conn, "headcode-www").await.unwrap().unwrap();
+        assert_eq!(tracked.usage_count, 2);
+        assert!(tracked.last_used_at.is_some());
+
         // Explicit temporary allow grant (admin) overrides bundle.
         let future = (Utc::now() + Duration::hours(24)).to_rfc3339();
         conn.execute(
@@ -2512,6 +2540,8 @@ mod tests {
             owner_sub: "admin".into(),
             health_status: "up".into(),
             health_checked_at: None,
+            usage_count: 0,
+            last_used_at: None,
             created_at: "".into(),
             updated_at: "".into(),
             my_role: Some("editor".into()),

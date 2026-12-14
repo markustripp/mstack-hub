@@ -24,6 +24,8 @@ pub struct AppRecord {
     pub owner_sub: String,
     pub health_status: String,
     pub health_checked_at: Option<String>,
+    pub usage_count: i64,
+    pub last_used_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     /// Effective role of the current caller for this app (if any).
@@ -47,6 +49,8 @@ pub struct AppSummary {
     pub owner_sub: String,
     pub health_status: String,
     pub health_checked_at: Option<String>,
+    pub usage_count: i64,
+    pub last_used_at: Option<String>,
     pub my_role: Option<String>,
     pub has_access: bool,
 }

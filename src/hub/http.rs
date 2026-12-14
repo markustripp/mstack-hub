@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    hub::{Hub, effective_role_for_resource, list_live_mcp_resources},
+    hub::{Hub, effective_role_for_resource, list_live_mcp_resources, record_app_usage},
     kit::db::Db,
 };
 
@@ -92,7 +92,14 @@ async fn internal_role(
         }
     };
     match effective_role_for_resource(&conn, &q.iss, &q.sub, &q.resource).await {
-        Ok((app, role)) => Json(json!({ "app": app, "role": role })).into_response(),
+        Ok((app, role)) => {
+            if let (Some(app_slug), Some(_)) = (&app, &role)
+                && let Err(error) = record_app_usage(&conn, app_slug).await
+            {
+                tracing::warn!(app = %app_slug, %error, "failed to record app usage");
+            }
+            Json(json!({ "app": app, "role": role })).into_response()
+        }
         Err(error) => {
             tracing::error!(%error, "role lookup failed");
             (
