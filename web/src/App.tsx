@@ -19,6 +19,7 @@ import {
 } from '@/api/mock'
 import { HubApp, InviteOnboarding } from '@/components/hub-app'
 import { DevPersonaBar } from '@/components/shared'
+import { resolveLogoSrc } from '@/config'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -118,26 +119,28 @@ export function App() {
   const data = bootstrap.data
   if (!data || data.state === 'signed_out') {
     const returnTo = inviteParam ? `/?invite=${encodeURIComponent(inviteParam)}` : '/'
+    const logoSrc = resolveLogoSrc(hubConfig)
     return (
       <div className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-6">
         <Card>
           <CardHeader>
             <div className="mb-2 flex items-center gap-3">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-primary font-mono text-base font-bold text-primary-foreground">
-                m
-              </div>
+              {logoSrc ? (
+                <img src={logoSrc} alt={orgName} className="size-10 rounded-xl object-contain" />
+              ) : (
+                <div className="flex size-10 items-center justify-center rounded-xl bg-primary font-mono text-base font-bold text-primary-foreground">
+                  {orgName.slice(0, 1).toUpperCase()}
+                </div>
+              )}
               <div>
                 <CardTitle className="text-lg">{orgName}</CardTitle>
-                <CardDescription className="text-xs">
-                  Internal App Store for AI &amp; MCP Services
-                </CardDescription>
+                <CardDescription className="text-xs">{hubConfig.hero_eyebrow}</CardDescription>
               </div>
             </div>
           </CardHeader>
           <CardContent className="space-y-5">
             <p className="text-sm leading-relaxed text-muted-foreground">
-              Sign in with your company account to browse approved MCP services, internal apps, and
-              SaaS connectors, copy client setups, or request access.
+              {hubConfig.hero_subtitle}
             </p>
             <Button
               type="button"
@@ -147,11 +150,8 @@ export function App() {
               }
             >
               <ShieldCheck className="size-4" />
-              Sign in with Company Auth
+              Sign in with Company Account
             </Button>
-            <p className="text-center text-[11px] text-muted-foreground">
-              OAuth 2.1 + PKCE · Zero-PII (<code className="font-mono">sub</code>-only)
-            </p>
           </CardContent>
         </Card>
       </div>

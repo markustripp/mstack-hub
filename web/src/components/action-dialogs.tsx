@@ -354,12 +354,14 @@ export function CreateInviteDialog({
     setBusy(true)
     setError('')
     try {
-      const res = await mcpCall<{ token: string; invite_url: string }>('invite_create', {
+      const res = await mcpCall<{ token: string; invite_url?: string }>('invite_create', {
         role,
         label: label.trim(),
         bundles: selectedBundles,
       })
-      setCreated(res)
+      const inviteUrl =
+        res.invite_url || `${window.location.origin}/?invite=${encodeURIComponent(res.token)}`
+      setCreated({ token: res.token, invite_url: inviteUrl })
       await onCreated()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create invite')
