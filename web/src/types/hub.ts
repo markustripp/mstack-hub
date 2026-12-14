@@ -22,6 +22,8 @@ export type AppSummary = {
   owner_sub: string;
   health_status: "up" | "down" | "unknown" | string;
   health_checked_at: string | null;
+  usage_count?: number;
+  last_used_at?: string | null;
   my_role: string | null;
   has_access: boolean;
 };
@@ -103,4 +105,21 @@ export type InviteInfo = {
 export type MembersResult = {
   members: Member[];
   invites: InviteInfo[];
+};
+
+export type CreateAppPromptResult = {
+  slug: string;
+  prompt: string;
+  registered_draft: boolean;
+};
+
+export type HubConfig = {
+  org_name: string;
+  logo_svg: string | null;
+  logo_url: string | null;
+  hero_eyebrow: string;
+  hero_title: string;
+  hero_subtitle: string;
+  stale_days: number;
+  theme?: "system" | "light" | "dark";
 };

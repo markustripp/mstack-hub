@@ -1,6 +1,11 @@
 // Same-origin OAuth 2.1 + MCP client for mstack-hub.
 // Access tokens stay in JS memory; refresh tokens remain strictly HttpOnly on /auth/*.
 
+export const isMockMode =
+  import.meta.env.DEV &&
+  (import.meta.env.VITE_MOCK === "1" ||
+    new URLSearchParams(window.location.search).get("mock") === "1");
+
 export class ToolError extends Error {
   status: number;
   constructor(message: string, status = 400) {
@@ -12,13 +17,69 @@ export class ToolError extends Error {
 let cachedToken: { value: string; expiresAt: number } | null = null;
 let rpcId = 0;
 
+import { DEFAULT_HUB_CONFIG } from "@/config";
+import type { HubConfig } from "@/types/hub";
+
+export { DEFAULT_HUB_CONFIG };
+
 export async function getAuthConfig(): Promise<{ service: string; mcp_url: string }> {
+  if (isMockMode) {
+    return { service: "AI Hub", mcp_url: "https://hub.example.com/mcp" };
+  }
   const res = await fetch("/auth/config", { cache: "no-store" });
-  if (!res.ok) return { service: "mstack Hub", mcp_url: `${window.location.origin}/mcp` };
+  if (!res.ok) return { service: "AI Hub", mcp_url: `${window.location.origin}/mcp` };
   return (await res.json()) as { service: string; mcp_url: string };
 }
 
+function applyHubConfigToDocument(cfg: HubConfig): HubConfig {
+  if (cfg.org_name) {
+    document.title = cfg.org_name;
+  }
+  if (cfg.theme === "light") {
+    document.documentElement.classList.remove("dark");
+    document.documentElement.style.colorScheme = "light";
+  } else if (cfg.theme === "dark") {
+    document.documentElement.classList.add("dark");
+    document.documentElement.style.colorScheme = "dark";
+  } else {
+    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.classList.toggle("dark", prefersDark);
+    document.documentElement.style.colorScheme = "";
+  }
+  return cfg;
+}
+
+export async function getHubConfig(): Promise<HubConfig> {
+  try {
+    const res = await fetch("/hub-config.json", { cache: "no-store" });
+    if (res.ok) {
+      const text = await res.text();
+      if (text.trim().startsWith("{")) {
+        const data = JSON.parse(text) as Partial<HubConfig>;
+        if (Object.keys(data).length > 0) {
+          return applyHubConfigToDocument({ ...DEFAULT_HUB_CONFIG, ...data });
+        }
+      }
+    }
+  } catch {
+    // fall back to auth config + defaults
+  }
+  if (isMockMode) {
+    return applyHubConfigToDocument({
+      ...DEFAULT_HUB_CONFIG,
+      org_name: "AI Hub",
+      hero_eyebrow: "AI App Store",
+    });
+  }
+  const auth = await getAuthConfig();
+  return applyHubConfigToDocument({
+    ...DEFAULT_HUB_CONFIG,
+    org_name: auth.service || DEFAULT_HUB_CONFIG.org_name,
+  });
+}
+
 export async function getAccessToken(forceRefresh = false): Promise<string | null> {
+  if (isMockMode) return "mock-access-token";
   if (!forceRefresh && cachedToken && cachedToken.expiresAt - Date.now() > 30_000) {
     return cachedToken.value;
   }
@@ -43,10 +104,23 @@ export async function getAccessToken(forceRefresh = false): Promise<string | nul
 
 export async function logout(): Promise<void> {
   cachedToken = null;
-  await fetch("/auth/logout", { method: "POST", credentials: "same-origin" });
+  if (isMockMode) return;
+  const res = await fetch("/auth/logout", { method: "POST", credentials: "same-origin" });
+  try {
+    const data = (await res.json()) as { logout_url?: string };
+    if (data?.logout_url) {
+      window.location.assign(data.logout_url);
+    }
+  } catch {
+    // local cookies already cleared
+  }
 }
 
 export async function mcpCall<T = unknown>(name: string, args: object = {}): Promise<T> {
+  if (isMockMode) {
+    const { mockMcpCall } = await import("./mock");
+    return mockMcpCall<T>(name, args as Record<string, unknown>);
+  }
   const token = await getAccessToken();
   if (!token) {
     throw new ToolError("Not signed in.", 401);

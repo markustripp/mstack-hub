@@ -1,6 +1,12 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Result, bail};
+use axum::{
+    Router,
+    http::{HeaderValue, StatusCode, header},
+    response::IntoResponse,
+    routing::get,
+};
 use chrono::Utc;
 use mstack_hub::{
     MIGRATIONS, env,
@@ -166,6 +172,13 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     app = app.merge(spa::theme_router(theme_css));
+
+    let hub_config_file = std::env::var("MSTACK_HUB_CONFIG_FILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    app = app.merge(hub_config_router(hub_config_file));
 
     let web_dir = PathBuf::from(env("MSTACK_WEB_DIR", "./web/dist"));
     if let Some(spa_routes) = spa::router_if_present(&web_dir) {
@@ -350,6 +363,35 @@ async fn seed(db: &Db, file: SeedFile) -> Result<(usize, usize)> {
     .await?;
 
     Ok((app_count, bundle_count))
+}
+
+fn hub_config_router(path: Option<PathBuf>) -> Router {
+    let path = Arc::new(path);
+    Router::new().route(
+        "/hub-config.json",
+        get(move || {
+            let path = Arc::clone(&path);
+            async move {
+                let body = path
+                    .as_deref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "{}".to_string());
+                (
+                    StatusCode::OK,
+                    [
+                        (
+                            header::CONTENT_TYPE,
+                            HeaderValue::from_static("application/json; charset=utf-8"),
+                        ),
+                        (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+                    ],
+                    body,
+                )
+                    .into_response()
+            }
+        }),
+    )
 }
 
 fn write_secret_file(path: &std::path::Path, contents: &str) -> Result<()> {

@@ -292,6 +292,9 @@ pub struct CreateAppPromptParams {
     pub components: Vec<String>,
     pub name: String,
     pub description: String,
+    /// Optional slugs of existing catalog MCP services that the new app should call via `/mcp`.
+    #[serde(default)]
+    pub connected_mcps: Vec<String>,
     /// If true (default), pre-registers a private draft app in the catalog right away.
     #[serde(default = "default_true")]
     pub register_draft: bool,

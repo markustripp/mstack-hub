@@ -833,9 +833,9 @@ impl Hub {
                     return Err(refused("name must contain at least one letter or digit."));
                 }
 
+                let conn = self.db.connect().map_err(internal)?;
                 let mut registered_draft = false;
                 if params.register_draft {
-                    let conn = self.db.connect().map_err(internal)?;
                     let exists = load_app(&conn, &slug).await.map_err(internal)?.is_some();
                     if !exists {
                         let now = Utc::now().to_rfc3339();
@@ -868,12 +868,22 @@ impl Hub {
                     }
                 }
 
+                let mut connected_details = Vec::new();
+                for dep_slug in normalize_list(params.connected_mcps) {
+                    if let Some(dep) = load_app(&conn, &dep_slug).await.map_err(internal)? {
+                        connected_details.push((dep.name, dep.slug, dep.mcp_resource));
+                    } else {
+                        connected_details.push((dep_slug.clone(), dep_slug, String::new()));
+                    }
+                }
+
                 let prompt = build_starter_prompt(
                     &ordered,
                     name,
                     &slug,
                     params.description.trim(),
                     &self.base_url,
+                    &connected_details,
                 );
                 Ok(Json(CreateAppPromptResult {
                     kind: primary_kind,
@@ -882,6 +892,49 @@ impl Hub {
                     registered_draft,
                     prompt,
                 }))
+            })
+            .await
+    }
+
+    #[tool(
+        description = "Mark an inactive app as active by refreshing its last_used_at timestamp. Allowed for the app owner or Hub admins."
+    )]
+    async fn app_keep_active(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<SlugParams>,
+    ) -> Result<Json<AppRecord>, ErrorData> {
+        let access = self
+            .access(&parts, "app_keep_active", AccessKind::Write)
+            .await?
+            .with_target(&params.slug);
+        access.require(Role::Editor, "confirm active apps")?;
+        let is_admin = access.is_admin();
+        let caller_sub = access.caller.sub.clone();
+        access
+            .run(async {
+                let conn = self.db.connect().map_err(internal)?;
+                let existing = load_app(&conn, &params.slug)
+                    .await
+                    .map_err(internal)?
+                    .ok_or_else(|| refused(format!("App '{}' not found.", params.slug)))?;
+                if !is_admin && existing.owner_sub != caller_sub {
+                    return Err(refused(
+                        "Only a Hub admin or the app owner can mark this app active.",
+                    ));
+                }
+                let now = Utc::now().to_rfc3339();
+                conn.execute(
+                    "UPDATE apps SET last_used_at = ?1, updated_at = ?1 WHERE slug = ?2",
+                    (now.as_str(), params.slug.as_str()),
+                )
+                .await
+                .map_err(internal)?;
+                let updated = load_app(&conn, &params.slug)
+                    .await
+                    .map_err(internal)?
+                    .ok_or_else(|| internal(anyhow::anyhow!("app disappeared after update")))?;
+                Ok(Json(updated))
             })
             .await
     }
@@ -2260,6 +2313,7 @@ fn build_starter_prompt(
     slug: &str,
     description: &str,
     hub_url: &str,
+    connected_mcps: &[(String, String, String)],
 ) -> String {
     let has_mcp = components.iter().any(|c| c == "mcp");
     let has_internal_app = components.iter().any(|c| c == "internal-app");
@@ -2278,17 +2332,34 @@ fn build_starter_prompt(
 
     let mut out = format!(
         "Build a new app named '{name}' (slug: `{slug}`) using: {stack_summary}.\n\
-         Goal: {description}\n\n\
-         Before writing code, confirm access defaults with the owner:\n\
+         Goal: {description}\n\n"
+    );
+
+    if !connected_mcps.is_empty() {
+        out.push_str(
+            "Connected existing company MCP services (call ONLY via `/mcp` with user-delegated auth; never access their database directly):\n",
+        );
+        for (dep_name, dep_slug, dep_url) in connected_mcps {
+            if dep_url.is_empty() {
+                out.push_str(&format!("- {dep_name} (`{dep_slug}`)\n"));
+            } else {
+                out.push_str(&format!("- {dep_name} (`{dep_slug}`): {dep_url}\n"));
+            }
+        }
+        out.push('\n');
+    }
+
+    out.push_str(
+        "Before writing code, confirm access defaults with the owner:\n\
          - Should access start restricted to the owner (with an `admin` role) until ready for the org?\n\
          - Which roles should the app expose (e.g. `viewer`, `editor`, `admin`) and are any routes public or restricted at the network layer (company IP / VPN)?\n\n\
-         Requirements:\n"
+         Requirements:\n",
     );
 
     let mut step = 1;
     if has_mcp {
         out.push_str(&format!(
-            "{step}. **MCP Service (`mstack` Rust + Turso):** Start from `https://github.com/markustripp/mstack` (`services/template`) with `axum`, `rmcp 3.11` (`skills-fs`), embedded `turso 0.9`, multi-issuer JWKS auth (`src/kit/auth.rs`), zero-PII tool audit logging (`audit::begin`), strict Clippy lints (`unwrap_used`/`expect_used`/`panic`/`todo = \"deny\"`), and `/health`. Enforce deny-by-default via `caller.role` (with local `members` fallback) and ship at least one `skills/<domain>/SKILL.md`.\n"
+            "{step}. **MCP Service (`mstack` Rust + Turso):** Start from `https://github.com/markustripp/mstack` (`services/template`) with `axum`, `rmcp 3.11` (`skills-fs`), embedded `turso 0.9`, multi-issuer JWKS auth (`src/kit/auth.rs`), zero-PII tool audit logging (`audit::begin`), automatic online `VACUUM INTO` backups, strict Clippy lints (`unwrap_used`/`expect_used`/`panic`/`todo = \"deny\"`), and `/health`. Enforce deny-by-default via `caller.role` (with local `members` fallback) and ship at least one `skills/<domain>/SKILL.md`.\n"
         ));
         step += 1;
     }
@@ -2296,11 +2367,11 @@ fn build_starter_prompt(
     if has_internal_app {
         if has_mcp {
             out.push_str(&format!(
-                "{step}. **Internal App (`web/` — Vite + shadcn/ui):** In the same repo under `web/`, build a clean React + Vite + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`) + TanStack Query UI with strict ESLint guardrails (no `useEffect` in UI components, all `fetch` calls isolated in `src/api/`). Serve the built SPA directly from the Rust service via `src/kit/spa.rs` (same-origin `/auth/*` OAuth 2.1 PKCE cookies) and call `/mcp` directly with the signed-in user's token — zero extra frontend container and no long-lived API keys.\n"
+                "{step}. **Internal App (`web/`, Vite + shadcn/ui):** In the same repo under `web/`, build a clean React + Vite + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`) + TanStack Query UI. Start with a clean landing page explaining what '{name}' does and a Sign in button; once signed in with permission, show the app UI (or for MCP-first tools, status and 1-click Claude setup instructions). UI component order: (1) official `shadcn/ui` components first (via `shadcn` MCP / CLI), (2) vetted registries from `ui.shadcn.com/docs/directory`, (3) custom component only if nothing fits or explicitly requested. Always replace any hardcoded color classes (`bg-white`, `bg-zinc-*`, `#hex`) with semantic `shadcn/ui` tokens (`bg-background`, `bg-card`, `bg-primary`, `text-muted-foreground`, `border-border`) so `/theme.css` company colors work cleanly. Serve the built SPA directly from the Rust service via `src/kit/spa.rs` (same-origin `/auth/*` OAuth 2.1 PKCE cookies) and call `/mcp` with the signed-in user's token.\n"
             ));
         } else {
             out.push_str(&format!(
-                "{step}. **Internal App (Vite + shadcn/ui):** Build a clean React + Vite + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`) + TanStack Query UI with strict ESLint guardrails (no `useEffect` in UI components, all `fetch` calls isolated in `src/api/`). Authenticate via Better Auth OAuth 2.1 + PKCE and call existing internal `mstack` MCP services using the signed-in user's access token (never store long-lived admin API keys).\n"
+                "{step}. **Internal App (Vite + shadcn/ui):** Build a clean React + Vite + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`) + TanStack Query UI following the 3-step `shadcn/ui` component order (official first, then shadcn directory registries, custom last) with semantic tokens only so `/theme.css` works cleanly. Authenticate via Better Auth OAuth 2.1 + PKCE and call existing internal `mstack` MCP services using the signed-in user's access token (never store long-lived admin API keys).\n"
             ));
         }
         step += 1;
@@ -2314,7 +2385,7 @@ fn build_starter_prompt(
     }
 
     out.push_str(&format!(
-        "{step}. **Register in mstack Hub:** Once deployed, update the private draft `{slug}` in mstack Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource` (if MCP), `roles`, and `usage_md` (including example prompts & auth/access notes for reviewers), then ask a Hub admin to publish it to the organization."
+        "{step}. **Register in AI Hub:** Once deployed, update the private draft `{slug}` in AI Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource` (if MCP), `roles`, and `usage_md` (including example prompts & auth/access notes for reviewers), then ask a Hub admin to publish it to the organization."
     ));
     out
 }
@@ -2565,12 +2636,19 @@ mod tests {
             "inventory-watch",
             "Track warehouse stock",
             "https://hub.headcodecms.com",
+            &[(
+                "Headcode CMS".to_string(),
+                "headcode-cms".to_string(),
+                "https://api.headcodecms.com/mcp".to_string(),
+            )],
         );
         assert!(prompt.contains("MCP Service (Rust, Turso)"));
         assert!(prompt.contains("Internal App (Vite, shadcn/ui)"));
         assert!(prompt.contains("Website / E-Commerce (Next.js, SEO)"));
         assert!(prompt.contains("src/kit/spa.rs"));
         assert!(prompt.contains("https://hub.headcodecms.com/mcp"));
+        assert!(prompt.contains("Headcode CMS"));
+        assert!(prompt.contains("ui.shadcn.com/docs/directory"));
     }
 
     #[test]

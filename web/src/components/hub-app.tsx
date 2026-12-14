@@ -1,109 +1,71 @@
 import React, { useCallback, useMemo, useState } from 'react'
+import { Bell, KeyRound, LogOut, Plus, RefreshCw, Shield, User } from 'lucide-react'
+import { mcpCall } from '@/api/client'
+import { resolveLogoSrc } from '@/config'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
-  ArrowLeft,
-  Check,
-  Copy,
-  ExternalLink,
-  Globe,
-  KeyRound,
-  Lock,
-  LogOut,
-  Plus,
-  RefreshCw,
-  Search,
-  Shield,
-  Sparkles,
-  Terminal,
-  Trash2,
-  UserPlus,
-  Users,
-  X,
-} from 'lucide-react'
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
 import type {
   AccessRequest,
   AppDetail,
-  AppKind,
+  AppRecord,
   AppSummary,
   Bundle,
+  HubConfig,
   MembersResult,
   MySetupResult,
 } from '@/types/hub'
-import { mcpCall } from '@/api/client'
-import { Button } from './ui/button'
-import { Checkbox } from './ui/checkbox'
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-  FieldLegend,
-  FieldSet,
-  FieldTitle,
-} from './ui/field'
-import { Input } from './ui/input'
-import { Textarea } from './ui/textarea'
-import { Markdown } from './markdown'
+import { AccessView, type StaleAppItem } from './access-view'
+import { CreateInviteDialog, EditAppDialog, RequestAccessDialog } from './action-dialogs'
+import { AppDetailView } from './app-detail-view'
+import { CatalogView } from './catalog-view'
+import { CreateAppView } from './create-app-view'
+import { HomeView } from './home-view'
+import { MySetupView } from './my-setup-view'
 
-const KIND_LABELS: Record<AppKind, string> = {
-  mcp: 'MCP Service',
-  webapp: 'App / Website',
-  'claude-app': 'Internal App',
-  'external-mcp': 'External MCP',
-}
+type PageId = 'home' | 'catalog' | 'setup' | 'notifications' | 'create'
 
-type CatalogFilter = 'all' | 'mcp' | 'webapp' | 'external-mcp'
-
-function HealthBadge({ status }: { status: string }) {
-  if (status === 'up') {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-        <span className="h-2 w-2 rounded-full bg-emerald-500" />
-        up
-      </span>
-    )
+function loadPinnedSlugs(sub: string, apps: AppSummary[]): string[] {
+  const key = `mstack-hub:pinned:${sub}`
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === 'string')
+    }
+  } catch {
+    // ignore storage errors
   }
-  if (status === 'down') {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 dark:text-red-400">
-        <span className="h-2 w-2 rounded-full bg-red-500" />
-        down
-      </span>
-    )
-  }
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
-      <span className="h-2 w-2 rounded-full bg-zinc-300 dark:bg-zinc-700" />
-      external
-    </span>
-  )
-}
-
-function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
-  return (
-    <button
-      type="button"
-      onClick={() => {
-        navigator.clipboard?.writeText(value)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1800)
-      }}
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
-    >
-      {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-      {copied ? 'Copied' : label}
-    </button>
-  )
+  return apps
+    .filter((a) => a.has_access && a.visibility === 'public' && a.status === 'live')
+    .slice(0, 4)
+    .map((a) => a.slug)
 }
 
 export function InviteOnboarding({
-  initialToken = '',
+  initialToken,
   orgName,
   onRedeemed,
   onSignOut,
 }: {
-  initialToken?: string
+  initialToken: string
   orgName: string
   onRedeemed: () => void
   onSignOut: () => void
@@ -114,7 +76,6 @@ export function InviteOnboarding({
 
   const redeem = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!token.trim()) return
     setBusy(true)
     setError('')
     try {
@@ -122,99 +83,92 @@ export function InviteOnboarding({
       onRedeemed()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invite could not be redeemed.')
+    } finally {
       setBusy(false)
     }
   }
 
   return (
     <div className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-6">
-      <div className="rounded-2xl border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="mb-5 flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-zinc-950 text-white dark:bg-white dark:text-zinc-950">
-            <KeyRound className="h-4 w-4" />
+      <Card>
+        <CardHeader>
+          <div className="mb-2 flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+            <KeyRound className="size-5" />
           </div>
-          <div>
-            <h1 className="text-lg font-semibold">{orgName}</h1>
-            <p className="text-xs text-zinc-500">Zero-PII One-Time Invite</p>
-          </div>
-        </div>
-        <p className="mb-5 text-sm text-zinc-600 dark:text-zinc-400">
-          You are signed in, but not yet a member of this Hub. Paste the one-time invite token from
-          your Hub admin to unlock your starter bundles and apps.
-        </p>
-        <form onSubmit={redeem} className="space-y-4">
-          <input
-            type="text"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="Paste one-time invite token..."
-            className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:focus:border-zinc-300"
-            required
-          />
-          {error && (
-            <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300">
-              {error}
-            </p>
-          )}
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full rounded-lg bg-zinc-950 px-4 py-2 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:opacity-50 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200"
-            >
-              {busy ? 'Joining…' : 'Join Hub'}
-            </button>
-          </div>
-        </form>
-        <div className="mt-4 text-center">
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200"
-          >
-            Sign out
-          </button>
-        </div>
-      </div>
+          <CardTitle>Join {orgName}</CardTitle>
+          <CardDescription>
+            Paste your one-time invite token from your Hub admin. Only your anonymous account ID is
+            stored, never your email or name.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={redeem} className="space-y-4">
+            <Input
+              type="text"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="Paste invite token…"
+              className="font-mono"
+              required
+            />
+            {error && (
+              <Alert variant="destructive">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            <Button type="submit" disabled={busy || !token.trim()} className="w-full">
+              {busy ? 'Joining…' : `Redeem Invite & Enter ${orgName}`}
+            </Button>
+            <div className="text-center">
+              <Button type="button" variant="ghost" size="xs" onClick={onSignOut}>
+                Sign out
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
     </div>
   )
 }
 
 export function HubApp({
-  orgName,
+  config,
   initialSetup,
   initialApps,
+  initialRequests,
   onSignOut,
 }: {
-  orgName: string
+  config: HubConfig
   initialSetup: MySetupResult
   initialApps: AppSummary[]
+  initialRequests: AccessRequest[]
   onSignOut: () => void
 }) {
+  const orgName = config.org_name
+  const logoSrc = resolveLogoSrc(config)
+  const [page, setPage] = useState<PageId>('home')
+  const [returnPage, setReturnPage] = useState<'home' | 'catalog'>('home')
   const [setup, setSetup] = useState<MySetupResult>(initialSetup)
   const [apps, setApps] = useState<AppSummary[]>(initialApps)
-  const [tab, setTab] = useState<'catalog' | 'setup' | 'access'>('catalog')
-  const [kindFilter, setKindFilter] = useState<CatalogFilter>('all')
-  const [query, setQuery] = useState('')
-  const [refreshing, setRefreshing] = useState(false)
-  const [toast, setToast] = useState<string | null>(null)
+  const [pinnedSlugs, setPinnedSlugs] = useState<string[]>(() =>
+    loadPinnedSlugs(initialSetup.sub, initialApps),
+  )
 
-  // Detail state
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
   const [detail, setDetail] = useState<AppDetail | null>(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
 
-  // Access & Onboarding state
-  const [requests, setRequests] = useState<AccessRequest[]>([])
+  const [requests, setRequests] = useState<AccessRequest[]>(initialRequests)
   const [bundles, setBundles] = useState<Bundle[]>([])
   const [members, setMembers] = useState<MembersResult | null>(null)
   const [loadingAccess, setLoadingAccess] = useState(false)
 
-  // Modals
-  const [showCreatePrompt, setShowCreatePrompt] = useState(false)
-  const [showInviteModal, setShowInviteModal] = useState(false)
-  const [showRequestAccess, setShowRequestAccess] = useState(false)
-  const [editingApp, setEditingApp] = useState<AppDetail['app'] | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+
+  const [showInvite, setShowInvite] = useState(false)
+  const [requestTarget, setRequestTarget] = useState<AppSummary | null>(null)
+  const [editingApp, setEditingApp] = useState<AppRecord | null>(null)
 
   const isAdmin = setup.hub_role === 'admin'
   const ownedSlugs = useMemo(
@@ -227,40 +181,46 @@ export function HubApp({
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3500)
   }, [])
 
+  const togglePin = useCallback(
+    (slug: string) => {
+      setPinnedSlugs((prev) => {
+        const next = prev.includes(slug) ? prev.filter((s) => s !== slug) : [slug, ...prev]
+        try {
+          window.localStorage.setItem(`mstack-hub:pinned:${setup.sub}`, JSON.stringify(next))
+        } catch {
+          // ignore storage errors
+        }
+        return next
+      })
+    },
+    [setup.sub],
+  )
+
   const refreshAll = useCallback(async () => {
     setRefreshing(true)
     try {
-      const [nextSetup, nextApps] = await Promise.all([
+      const [s, a, r] = await Promise.all([
         mcpCall<MySetupResult>('my_setup'),
         mcpCall<{ apps: AppSummary[] }>('apps_list'),
+        mcpCall<{ requests: AccessRequest[] }>('access_requests_list').catch(() => ({
+          requests: [] as AccessRequest[],
+        })),
       ])
-      setSetup(nextSetup)
-      setApps(nextApps.apps)
+      setSetup(s)
+      setApps(a.apps)
+      setRequests(r.requests)
+      if (selectedSlug) {
+        const d = await mcpCall<AppDetail>('app_get', { slug: selectedSlug })
+        setDetail(d)
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Refresh failed')
     } finally {
       setRefreshing(false)
     }
-  }, [notify])
+  }, [notify, selectedSlug])
 
-  const openApp = useCallback(
-    async (slug: string) => {
-      setSelectedSlug(slug)
-      setLoadingDetail(true)
-      try {
-        const res = await mcpCall<AppDetail>('app_get', { slug })
-        setDetail(res)
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Could not load app details')
-        setSelectedSlug(null)
-      } finally {
-        setLoadingDetail(false)
-      }
-    },
-    [notify],
-  )
-
-  const loadAccessTab = useCallback(async () => {
+  const loadNotifications = useCallback(async () => {
     setLoadingAccess(true)
     try {
       const [reqRes, bunRes, memRes] = await Promise.all([
@@ -272,1438 +232,377 @@ export function HubApp({
       setBundles(bunRes.bundles)
       setMembers(memRes)
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not load access data')
+      notify(err instanceof Error ? err.message : 'Could not load notifications')
     } finally {
       setLoadingAccess(false)
     }
   }, [isAdmin, notify])
 
-  const counts = useMemo(() => {
-    const c: Record<CatalogFilter, number> = {
-      all: apps.length,
-      mcp: 0,
-      webapp: 0,
-      'external-mcp': 0,
-    }
-    for (const a of apps) {
-      const bucket: CatalogFilter = a.kind === 'claude-app' ? 'webapp' : a.kind
-      c[bucket] = (c[bucket] ?? 0) + 1
-    }
-    return c
-  }, [apps])
-
-  const filteredApps = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return apps.filter((a) => {
-      const bucket: CatalogFilter = a.kind === 'claude-app' ? 'webapp' : a.kind
-      if (kindFilter !== 'all' && bucket !== kindFilter) return false
-      if (!q) return true
-      return (
-        a.name.toLowerCase().includes(q) ||
-        a.slug.toLowerCase().includes(q) ||
-        a.tagline.toLowerCase().includes(q) ||
-        a.tags.some((t) => t.toLowerCase().includes(q))
-      )
-    })
-  }, [apps, kindFilter, query])
-
-  const pendingRequestsCount = useMemo(
-    () => requests.filter((r) => r.status === 'pending').length,
-    [requests],
+  const navigateTo = useCallback(
+    (next: PageId) => {
+      setPage(next)
+      setSelectedSlug(null)
+      setDetail(null)
+      if (next === 'notifications') {
+        void loadNotifications()
+      }
+    },
+    [loadNotifications],
   )
 
+  const openApp = useCallback(
+    async (slug: string, from: 'home' | 'catalog' = 'catalog') => {
+      setReturnPage(from)
+      setPage('catalog')
+      setSelectedSlug(slug)
+      setLoadingDetail(true)
+      try {
+        const d = await mcpCall<AppDetail>('app_get', { slug })
+        setDetail(d)
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Could not load app details')
+      } finally {
+        setLoadingDetail(false)
+      }
+    },
+    [notify],
+  )
+
+  const actionablePendingCount = useMemo(
+    () =>
+      requests.filter(
+        (r) =>
+          r.status === 'pending' &&
+          (isAdmin || (ownedSlugs.has(r.app_slug) && r.sub !== setup.sub)),
+      ).length,
+    [isAdmin, ownedSlugs, requests, setup.sub],
+  )
+
+  const staleApps = useMemo<StaleAppItem[]>(() => {
+    const thresholdDays = config.stale_days > 0 ? config.stale_days : 90
+    const nowMs = Date.now()
+    return apps
+      .filter((app) => {
+        if (app.status !== 'live' || app.kind === 'external-mcp') return false
+        if (!isAdmin && app.owner_sub !== setup.sub) return false
+        if (!app.last_used_at) return false
+        const lastMs = Date.parse(app.last_used_at)
+        if (!Number.isFinite(lastMs)) return false
+        const inactiveDays = Math.floor((nowMs - lastMs) / 86_400_000)
+        return inactiveDays >= thresholdDays
+      })
+      .map((app) => {
+        const lastMs = Date.parse(app.last_used_at!)
+        const inactiveDays = Math.floor((nowMs - lastMs) / 86_400_000)
+        const daysUntilArchive = Math.max(0, thresholdDays + 30 - inactiveDays)
+        return { app, inactiveDays, daysUntilArchive }
+      })
+      .sort((a, b) => b.inactiveDays - a.inactiveDays)
+  }, [apps, config.stale_days, isAdmin, setup.sub])
+
+  const notificationCount = actionablePendingCount + staleApps.length
+
+  const navItems: Array<{ id: 'catalog' | 'setup'; label: string }> = [
+    { id: 'catalog', label: 'Catalog' },
+    { id: 'setup', label: 'Add to Claude' },
+  ]
+
   return (
-    <div className="min-h-screen">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-20 border-b border-zinc-200/80 bg-white/85 backdrop-blur dark:border-zinc-800/80 dark:bg-zinc-950/85">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-950 font-mono text-sm font-bold text-white dark:bg-white dark:text-zinc-950">
-              m
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-base font-semibold tracking-tight">{orgName}</span>
-                {setup.hub_role && (
-                  <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                    {setup.hub_role}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-zinc-500">Internal App Store for AI &amp; MCP Services</p>
-            </div>
+    <div className="min-h-screen bg-background text-foreground">
+      {/* Clean, Wider Single-Row Header */}
+      <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-6">
+          <div className="flex items-center gap-7">
+            <button
+              type="button"
+              onClick={() => navigateTo('home')}
+              className="flex items-center gap-2.5 text-left focus-visible:outline-none"
+            >
+              {logoSrc ? (
+                <img src={logoSrc} alt={orgName} className="size-8 rounded-lg object-contain" />
+              ) : (
+                <div className="flex size-8 items-center justify-center rounded-lg bg-primary font-mono text-xs font-bold text-primary-foreground">
+                  {orgName.slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <span className="text-sm font-semibold tracking-tight">{orgName}</span>
+            </button>
+
+            <nav aria-label="Primary" className="flex items-center gap-1">
+              {navItems.map((item) => {
+                const active =
+                  (item.id === page && !selectedSlug) ||
+                  (item.id === 'catalog' && page === 'catalog' && Boolean(selectedSlug))
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateTo(item.id)}
+                    className={`rounded-lg px-3 py-1.5 text-sm transition-colors ${
+                      active
+                        ? 'bg-accent font-medium text-foreground'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })}
+            </nav>
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void refreshAll()}
-              disabled={refreshing}
-              title="Refresh live data"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowCreatePrompt(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-950 px-3.5 text-sm font-medium text-white transition hover:bg-zinc-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200"
-            >
-              <Plus className="h-4 w-4" />
+            <Button type="button" size="sm" onClick={() => navigateTo('create')}>
+              <Plus className="size-4" />
               <span className="hidden sm:inline">New App</span>
-            </button>
-            <button
+            </Button>
+
+            {/* Notifications / Approvals Bell */}
+            <Button
               type="button"
-              onClick={onSignOut}
-              title="Sign out"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              variant={page === 'notifications' ? 'secondary' : 'ghost'}
+              size="icon"
+              onClick={() => navigateTo('notifications')}
+              title={
+                notificationCount > 0
+                  ? `${notificationCount} open notifications`
+                  : 'Notifications & Approvals'
+              }
+              aria-label="Notifications and approvals"
+              className="relative"
             >
-              <LogOut className="h-4 w-4" />
-            </button>
+              <Bell className="size-4" />
+              {notificationCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 flex min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold leading-4 text-white">
+                  {notificationCount}
+                </span>
+              )}
+            </Button>
+
+            {/* User Account Menu */}
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Account menu"
+                    title="Account & settings"
+                  >
+                    <User className="size-4" />
+                  </Button>
+                }
+              />
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">Account</span>
+                      <Badge variant="secondary" className="h-5 text-[10px]">
+                        {setup.hub_role ?? 'member'}
+                      </Badge>
+                    </div>
+                    <p className="truncate font-mono text-[11px] font-normal text-muted-foreground">
+                      {setup.sub}
+                    </p>
+                    {setup.bundles.length > 0 && (
+                      <p className="text-[11px] font-normal text-muted-foreground">
+                        Teams: {setup.bundles.join(', ')}
+                      </p>
+                    )}
+                  </DropdownMenuLabel>
+                </DropdownMenuGroup>
+
+                <DropdownMenuSeparator />
+
+                <DropdownMenuItem onClick={() => navigateTo('notifications')}>
+                  <Shield className="size-4" />
+                  {isAdmin ? 'Approvals & Access' : 'Notifications'}
+                  {notificationCount > 0 && (
+                    <Badge variant="destructive" className="ml-auto h-5 px-1.5 text-[10px]">
+                      {notificationCount}
+                    </Badge>
+                  )}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void refreshAll()} disabled={refreshing}>
+                  <RefreshCw className={`size-4 ${refreshing ? 'animate-spin' : ''}`} />
+                  Refresh live data
+                </DropdownMenuItem>
+
+                <DropdownMenuSeparator />
+
+                <DropdownMenuItem variant="destructive" onClick={onSignOut}>
+                  <LogOut className="size-4" />
+                  Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-5 py-6">
-        {/* Tabs */}
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex rounded-xl bg-zinc-200/70 p-1 dark:bg-zinc-900">
-            {(
-              [
-                ['catalog', 'App Catalog'],
-                ['setup', 'My Setup'],
-                ['access', isAdmin ? 'Access & Onboarding' : 'Access Requests'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setTab(id)
-                  setSelectedSlug(null)
-                  setDetail(null)
-                  if (id === 'access') void loadAccessTab()
-                }}
-                className={`rounded-lg px-3.5 py-1.5 text-sm font-medium transition ${
-                  tab === id
-                    ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-800 dark:text-white'
-                    : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
-                }`}
-              >
-                {label}
-                {id === 'access' && pendingRequestsCount > 0 && (
-                  <span className="ml-1.5 rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                    {pendingRequestsCount}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-
-          {setup.bundles.length > 0 && (
-            <div className="flex items-center gap-1.5 text-xs text-zinc-500">
-              <span>Bundles:</span>
-              {setup.bundles.map((b) => (
-                <span
-                  key={b}
-                  className="rounded-md border border-zinc-200 bg-white px-2 py-0.5 font-mono text-[11px] text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
-                >
-                  {b}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* TAB 1: APP CATALOG */}
-        {tab === 'catalog' && !selectedSlug && (
-          <div className="space-y-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap gap-1.5">
-                {(['all', 'mcp', 'webapp', 'external-mcp'] as const).map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => setKindFilter(k)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      kindFilter === k
-                        ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950'
-                        : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
-                    }`}
-                  >
-                    {k === 'all' ? 'All' : KIND_LABELS[k]}
-                    <span
-                      className={`text-[11px] ${
-                        kindFilter === k ? 'opacity-75' : 'text-zinc-400'
-                      }`}
-                    >
-                      {counts[k]}
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="relative w-full sm:w-64">
-                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search apps, tags…"
-                  className="w-full rounded-lg border border-zinc-200 bg-white py-1.5 pr-3 pl-9 text-sm outline-none focus:border-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:focus:border-zinc-400"
-                />
-              </div>
-            </div>
-
-            <div className="grid gap-3">
-              {filteredApps.map((app) => (
-                <button
-                  key={app.slug}
-                  type="button"
-                  onClick={() => void openApp(app.slug)}
-                  className="group w-full rounded-xl border border-zinc-200 bg-white p-5 text-left transition hover:border-zinc-400 hover:shadow-xs dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-600"
-                >
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-base font-semibold text-zinc-950 group-hover:underline dark:text-zinc-50">
-                          {app.name}
-                        </h2>
-                        {app.visibility === 'private' && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                            <Lock className="h-3 w-3" />
-                            private · {app.status}
-                          </span>
-                        )}
-                      </div>
-                      {app.tagline && (
-                        <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-                          {app.tagline}
-                        </p>
-                      )}
-                    </div>
-                    <HealthBadge status={app.health_status} />
-                  </div>
-
-                  <div className="mt-3.5 flex flex-wrap items-center gap-2">
-                    <span className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
-                      {KIND_LABELS[app.kind]}
-                    </span>
-                    {app.my_role ? (
-                      <span className="rounded-md bg-zinc-950 px-2 py-0.5 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-950">
-                        Role: {app.my_role}
-                      </span>
-                    ) : app.visibility === 'private' ? (
-                      <span className="rounded-md border border-zinc-200 px-2 py-0.5 text-xs text-zinc-600 dark:border-zinc-700 dark:text-zinc-400">
-                        Owner draft
-                      </span>
-                    ) : (
-                      <span className="rounded-md border border-dashed border-zinc-300 px-2 py-0.5 text-xs text-zinc-500 dark:border-zinc-700">
-                        No access yet
-                      </span>
-                    )}
-                    {app.tags.map((t) => (
-                      <span key={t} className="text-xs text-zinc-400">
-                        #{t}
-                      </span>
-                    ))}
-                  </div>
-                </button>
-              ))}
-
-              {filteredApps.length === 0 && (
-                <div className="rounded-xl border border-dashed border-zinc-300 p-10 text-center text-sm text-zinc-500 dark:border-zinc-800">
-                  No apps match this filter.
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* APP DETAIL VIEW */}
-        {tab === 'catalog' && selectedSlug && (
-          <div className="space-y-5">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedSlug(null)
-                setDetail(null)
-              }}
-              className="inline-flex items-center gap-1.5 text-sm text-zinc-500 hover:text-zinc-950 dark:hover:text-white"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back to Catalog
-            </button>
-
-            {loadingDetail || !detail ? (
-              <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
-                Loading app details…
-              </div>
-            ) : (
-              <div className="space-y-6 rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-100 pb-5 dark:border-zinc-800">
-                  <div>
-                    <div className="mb-2 flex flex-wrap items-center gap-2">
-                      <span className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-950">
-                        {KIND_LABELS[detail.app.kind]}
-                      </span>
-                      <span className="rounded-md border border-zinc-200 px-2 py-0.5 text-xs text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
-                        {detail.app.status}
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-2 py-0.5 text-xs text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">
-                        {detail.app.visibility === 'public' ? (
-                          <Globe className="h-3 w-3" />
-                        ) : (
-                          <Lock className="h-3 w-3" />
-                        )}
-                        {detail.app.visibility}
-                      </span>
-                      <HealthBadge status={detail.app.health_status} />
-                    </div>
-                    <h1 className="text-2xl font-semibold tracking-tight">{detail.app.name}</h1>
-                    {detail.app.tagline && (
-                      <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-                        {detail.app.tagline}
-                      </p>
-                    )}
-                    <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-zinc-500">
-                      {detail.app.url && (
-                        <a
-                          href={detail.app.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-4 hover:decoration-zinc-900 dark:text-zinc-100"
-                        >
-                          {detail.app.url}
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                      {detail.app.repo_url && (
-                        <a
-                          href={detail.app.repo_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 hover:text-zinc-900 dark:hover:text-zinc-100"
-                        >
-                          Repository
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {detail.app.visibility === 'public' && (
-                      <button
-                        type="button"
-                        onClick={() => setShowRequestAccess(true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        <Shield className="h-3.5 w-3.5" />
-                        {detail.app.has_access ? 'Request Higher Role' : 'Request Access'}
-                      </button>
-                    )}
-                    {(isAdmin ||
-                      (detail.app.visibility === 'private' &&
-                        detail.app.owner_sub === setup.sub)) && (
-                      <button
-                        type="button"
-                        onClick={() => setEditingApp(detail.app)}
-                        className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                      >
-                        Edit
-                      </button>
-                    )}
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const nextVis =
-                            detail.app.visibility === 'public' ? 'private' : 'public'
-                          if (
-                            nextVis === 'public' &&
-                            !window.confirm(
-                              `Publish "${detail.app.name}" to the entire organization?\n\nReview check: Confirm its Better Auth roles / network restrictions are configured.`,
-                            )
-                          ) {
-                            return
-                          }
-                          try {
-                            await mcpCall('app_publish', {
-                              slug: detail.app.slug,
-                              visibility: nextVis,
-                              status: nextVis === 'public' ? 'live' : detail.app.status,
-                            })
-                            notify(`Updated visibility to ${nextVis}`)
-                            await Promise.all([openApp(detail.app.slug), refreshAll()])
-                          } catch (err) {
-                            notify(err instanceof Error ? err.message : 'Failed to publish')
-                          }
-                        }}
-                        className="rounded-lg bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-950"
-                      >
-                        {detail.app.visibility === 'public' ? 'Set Private' : 'Publish to Org'}
-                      </button>
-                    )}
-                    {(isAdmin ||
-                      (detail.app.visibility === 'private' &&
-                        detail.app.owner_sub === setup.sub)) && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!window.confirm(`Delete "${detail.app.name}" permanently?`)) return
-                          try {
-                            await mcpCall('app_delete', { slug: detail.app.slug })
-                            notify(`Deleted ${detail.app.slug}`)
-                            setSelectedSlug(null)
-                            setDetail(null)
-                            await refreshAll()
-                          } catch (err) {
-                            notify(err instanceof Error ? err.message : 'Delete failed')
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Usage Guide */}
-                <div>
-                  <h2 className="mb-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase">
-                    Documentation
-                  </h2>
-                  <Markdown content={detail.app.usage_md} />
-                </div>
-
-                {/* Roles */}
-                <div>
-                  <h2 className="mb-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase">
-                    Roles
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {detail.app.roles.map((r) => {
-                      const active = detail.app.my_role === r
-                      return (
-                        <span
-                          key={r}
-                          className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                            active
-                              ? 'bg-zinc-950 text-white dark:bg-white dark:text-zinc-950'
-                              : 'border border-zinc-200 bg-zinc-50 text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300'
-                          }`}
-                        >
-                          {r}
-                        </span>
-                      )
-                    })}
-                    <span className="ml-1 text-xs text-zinc-500">
-                      Your role: {detail.app.my_role ?? 'none'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* MCP Install Commands */}
-                {detail.install_commands && (
-                  <div className="space-y-3">
-                    <h2 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">
-                      MCP Connection
-                    </h2>
-                    <div className="grid gap-2.5">
-                      {(
-                        [
-                          ['Claude Code', detail.install_commands.claude_code],
-                          ['Codex', detail.install_commands.codex],
-                          ['OpenCode', detail.install_commands.opencode],
-                          ['Claude Desktop', detail.install_commands.claude_desktop],
-                        ] as const
-                      ).map(([client, cmd]) => (
-                        <div
-                          key={client}
-                          className="flex flex-col justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 sm:flex-row sm:items-center dark:border-zinc-800 dark:bg-zinc-950"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
-                              {client}
-                            </div>
-                            <code className="mt-1 block overflow-x-auto font-mono text-xs text-zinc-900 dark:text-zinc-100">
-                              {cmd}
-                            </code>
-                          </div>
-                          <CopyButton value={cmd} />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 2: MY SETUP */}
-        {tab === 'setup' && (
-          <div className="space-y-5">
-            <div className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-semibold">Your Connected Apps</h2>
-                  <p className="text-xs text-zinc-500">
-                    Account ID: <code className="font-mono">{setup.sub}</code> · Hub role:{' '}
-                    <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                      {setup.hub_role ?? 'none'}
-                    </span>
-                  </p>
-                </div>
-              </div>
-
-              <div className="mt-5 space-y-3">
-                {setup.accessible_apps.map((entry) => (
-                  <div
-                    key={entry.slug}
-                    className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold">{entry.name}</span>
-                        <span className="rounded bg-zinc-100 px-2 py-0.5 text-xs text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                          {KIND_LABELS[entry.kind]}
-                        </span>
-                        {entry.role && (
-                          <span className="rounded bg-zinc-950 px-2 py-0.5 text-xs text-white dark:bg-white dark:text-zinc-950">
-                            {entry.role}
-                          </span>
-                        )}
-                      </div>
-                      {entry.url && (
-                        <a
-                          href={entry.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
-                        >
-                          Open <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                    </div>
-                    {entry.install_commands && (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zinc-50 px-3 py-2 dark:bg-zinc-950">
-                        <code className="overflow-x-auto font-mono text-xs text-zinc-800 dark:text-zinc-200">
-                          {entry.install_commands.claude_code}
-                        </code>
-                        <div className="flex items-center gap-1.5">
-                          <CopyButton value={entry.install_commands.claude_code} label="Claude Code" />
-                          <CopyButton value={entry.install_commands.codex} label="Codex" />
-                          <CopyButton value={entry.install_commands.mcp_url} label="URL" />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: ACCESS & ONBOARDING */}
-        {tab === 'access' && (
+      <main className="mx-auto max-w-7xl px-6 py-8 pb-24">
+        {page === 'create' ? (
+          <CreateAppView
+            apps={apps}
+            onBack={() => navigateTo('home')}
+            onCreated={async () => {
+              notify('Private draft reserved in catalog')
+              await refreshAll()
+            }}
+            onOpenApp={(slug) => void openApp(slug, 'catalog')}
+          />
+        ) : page === 'home' ? (
+          <HomeView
+            config={config}
+            apps={apps}
+            pinnedSlugs={pinnedSlugs}
+            onTogglePin={togglePin}
+            onOpenApp={(slug) => void openApp(slug, 'home')}
+            onOpenCatalog={() => navigateTo('catalog')}
+            onOpenConnectAi={() => navigateTo('setup')}
+            onOpenCreateApp={() => navigateTo('create')}
+          />
+        ) : page === 'setup' ? (
+          <MySetupView setup={setup} onOpenApp={(slug) => void openApp(slug, 'catalog')} />
+        ) : page === 'notifications' ? (
           <div className="space-y-6">
-            {loadingAccess ? (
-              <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
-                Loading access data…
-              </div>
-            ) : (
-              <>
-                {/* Access Requests */}
-                <section className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-                  <div className="mb-4 flex items-center justify-between">
-                    <h2 className="text-base font-semibold">Access Requests</h2>
-                    <span className="text-xs text-zinc-500">{requests.length} total</span>
-                  </div>
-                  {requests.length === 0 ? (
-                    <p className="text-sm text-zinc-500">No access requests yet.</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {requests.map((req) => (
-                        <div
-                          key={req.id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-medium">{req.app_slug}</span>
-                              <span className="rounded bg-zinc-100 px-2 py-0.5 font-mono text-xs dark:bg-zinc-800">
-                                {req.requested_role}
-                              </span>
-                              <span
-                                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                  req.status === 'pending'
-                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                                    : req.status === 'approved'
-                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                      : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                                }`}
-                              >
-                                {req.status}
-                              </span>
-                            </div>
-                            <p className="mt-1 text-xs text-zinc-500">
-                              {req.requester_label || req.sub}
-                              {req.reason ? ` — “${req.reason}”` : ''}
-                            </p>
-                          </div>
-                          {req.status === 'pending' &&
-                            (isAdmin ||
-                              (ownedSlugs.has(req.app_slug) && req.sub !== setup.sub)) && (
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await mcpCall('access_request_resolve', {
-                                    request_id: req.id,
-                                    decision: 'approve',
-                                  })
-                                  notify(`Approved ${req.app_slug}:${req.requested_role}`)
-                                  await loadAccessTab()
-                                }}
-                                className="rounded-lg bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-950"
-                              >
-                                Approve
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await mcpCall('access_request_resolve', {
-                                    request_id: req.id,
-                                    decision: 'deny',
-                                  })
-                                  notify('Request denied')
-                                  await loadAccessTab()
-                                }}
-                                className="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300"
-                              >
-                                Deny
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* Role Bundles */}
-                <section className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-                  <div className="mb-4 flex items-center justify-between">
-                    <h2 className="text-base font-semibold">Role Bundles</h2>
-                    <span className="text-xs text-zinc-500">{bundles.length} bundles</span>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {bundles.map((b) => (
-                      <div
-                        key={b.slug}
-                        className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
-                      >
-                        <div className="flex items-center justify-between">
-                          <h3 className="font-semibold">{b.name}</h3>
-                          <code className="text-xs text-zinc-400">{b.slug}</code>
-                        </div>
-                        {b.description && (
-                          <p className="mt-1 text-xs text-zinc-500">{b.description}</p>
-                        )}
-                        <div className="mt-3 flex flex-wrap gap-1.5">
-                          {b.apps.map((m) => (
-                            <span
-                              key={`${m.app_slug}:${m.role}`}
-                              className="rounded-md bg-zinc-100 px-2 py-0.5 font-mono text-[11px] text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200"
-                            >
-                              {m.app_slug}:{m.role}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-
-                {/* Admin: Members & Zero-PII Invites */}
-                {isAdmin && members && (
-                  <section className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2">
-                        <Users className="h-4 w-4 text-zinc-500" />
-                        <h2 className="text-base font-semibold">Members &amp; Zero-PII Invites</h2>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowInviteModal(true)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-950 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-white dark:text-zinc-950"
-                      >
-                        <UserPlus className="h-3.5 w-3.5" />
-                        Create Invite
-                      </button>
-                    </div>
-
-                    <div className="space-y-4">
-                      <div>
-                        <h3 className="mb-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase">
-                          Members ({members.members.length})
-                        </h3>
-                        <div className="divide-y divide-zinc-100 rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-                          {members.members.map((m) => (
-                            <div
-                              key={`${m.iss}:${m.sub}`}
-                              className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
-                            >
-                              <div>
-                                <span className="font-medium">{m.label || 'Unnamed member'}</span>
-                                <code className="ml-2 text-xs text-zinc-400">{m.sub}</code>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <span className="rounded bg-zinc-100 px-2 py-0.5 text-xs font-medium dark:bg-zinc-800">
-                                  {m.role}
-                                </span>
-                                {m.sub !== setup.sub && (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      if (!window.confirm(`Revoke access for ${m.label || m.sub}?`))
-                                        return
-                                      try {
-                                        await mcpCall('member_revoke', { iss: m.iss, sub: m.sub })
-                                        notify('Member revoked')
-                                        await loadAccessTab()
-                                      } catch (err) {
-                                        notify(
-                                          err instanceof Error ? err.message : 'Revoke failed',
-                                        )
-                                      }
-                                    }}
-                                    className="text-xs text-red-600 hover:underline dark:text-red-400"
-                                  >
-                                    Revoke
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div>
-                        <h3 className="mb-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase">
-                          Open One-Time Invites ({members.invites.length})
-                        </h3>
-                        {members.invites.length === 0 ? (
-                          <p className="text-xs text-zinc-500">No pending invites.</p>
-                        ) : (
-                          <div className="divide-y divide-zinc-100 rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-                            {members.invites.map((inv) => (
-                              <div
-                                key={inv.id}
-                                className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm"
-                              >
-                                <div>
-                                  <span className="font-medium">{inv.label || 'Invite'}</span>
-                                  <span className="ml-2 rounded bg-zinc-100 px-2 py-0.5 text-xs dark:bg-zinc-800">
-                                    {inv.role}
-                                  </span>
-                                  <span className="ml-2 text-xs text-zinc-400">
-                                    expires {new Date(inv.expires_at).toLocaleString()}
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    try {
-                                      await mcpCall('invite_revoke', { id: inv.id })
-                                      notify('Invite revoked')
-                                      await loadAccessTab()
-                                    } catch (err) {
-                                      notify(
-                                        err instanceof Error ? err.message : 'Could not revoke invite',
-                                      )
-                                    }
-                                  }}
-                                  className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
-                                >
-                                  Revoke
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </section>
-                )}
-              </>
-            )}
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight">
+                {isAdmin || ownedSlugs.size > 0
+                  ? 'Approvals & Access'
+                  : 'Notifications & Requests'}
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                {isAdmin
+                  ? 'Review pending access requests, team bundles, and member invitations.'
+                  : ownedSlugs.size > 0
+                    ? 'Approve access requests for apps you own and track your own requests.'
+                    : 'Track the status of your access requests and team bundles.'}
+              </p>
+            </div>
+            <AccessView
+              loading={loadingAccess}
+              isAdmin={isAdmin}
+              currentSub={setup.sub}
+              ownedSlugs={ownedSlugs}
+              requests={requests}
+              staleApps={staleApps}
+              staleDays={config.stale_days}
+              bundles={bundles}
+              members={members}
+              onResolveRequest={async (req, decision) => {
+                await mcpCall('access_request_resolve', {
+                  request_id: req.id,
+                  decision,
+                })
+                notify(
+                  decision === 'approve'
+                    ? `Approved ${req.app_slug}:${req.requested_role}`
+                    : 'Request denied',
+                )
+                await Promise.all([loadNotifications(), refreshAll()])
+              }}
+              onKeepAppActive={async (app) => {
+                await mcpCall('app_keep_active', { slug: app.slug })
+                notify(`Marked ${app.name} as active`)
+                await refreshAll()
+              }}
+              onArchiveApp={async (app) => {
+                await mcpCall('app_publish', {
+                  slug: app.slug,
+                  visibility: 'private',
+                  status: 'deprecated',
+                })
+                notify(`Archived ${app.name}`)
+                await refreshAll()
+              }}
+              onOpenApp={(slug) => void openApp(slug, 'catalog')}
+              onOpenInvite={() => setShowInvite(true)}
+            />
           </div>
+        ) : selectedSlug ? (
+          <AppDetailView
+            detail={detail}
+            loading={loadingDetail}
+            isAdmin={isAdmin}
+            currentSub={setup.sub}
+            pinned={pinnedSlugs.includes(selectedSlug)}
+            backLabel={returnPage === 'home' ? 'Back to Home' : 'Back to Catalog'}
+            onTogglePin={togglePin}
+            onBack={() => {
+              setSelectedSlug(null)
+              setDetail(null)
+              setPage(returnPage)
+            }}
+            onRequestAccess={(app) => setRequestTarget(app)}
+            onEdit={(app) => setEditingApp(app)}
+            onPublish={async (app) => {
+              await mcpCall('app_publish', {
+                slug: app.slug,
+                visibility: 'public',
+                status: 'live',
+              })
+              notify(`Published ${app.name} to the organization`)
+              await refreshAll()
+            }}
+            onDelete={async (app) => {
+              await mcpCall('app_delete', { slug: app.slug })
+              notify(`Deleted ${app.name}`)
+              setSelectedSlug(null)
+              setDetail(null)
+              await refreshAll()
+            }}
+          />
+        ) : (
+          <CatalogView
+            apps={apps}
+            currentSub={setup.sub}
+            pinnedSlugs={pinnedSlugs}
+            onTogglePin={togglePin}
+            onOpenApp={(slug) => void openApp(slug, 'catalog')}
+          />
         )}
       </main>
 
-      {/* MODALS */}
-      {showCreatePrompt && (
-        <CreateAppPromptModal
-          onClose={() => setShowCreatePrompt(false)}
-          onCreated={async () => {
+      {/* Dialogs (100% standard shadcn/ui Dialog, ESC closes cleanly) */}
+      <RequestAccessDialog
+        app={requestTarget}
+        onClose={() => setRequestTarget(null)}
+        onSubmitted={async () => {
+          notify('Access request submitted')
+          await refreshAll()
+          if (page === 'notifications') await loadNotifications()
+        }}
+      />
+
+      {editingApp && (
+        <EditAppDialog
+          key={editingApp.slug}
+          app={editingApp}
+          onClose={() => setEditingApp(null)}
+          onSaved={async () => {
+            notify('App updated')
             await refreshAll()
           }}
         />
       )}
 
-      {showInviteModal && (
-        <CreateInviteModal
-          bundles={bundles}
-          onClose={() => setShowInviteModal(false)}
-          onCreated={async () => {
-            await loadAccessTab()
-          }}
-        />
-      )}
-
-      {showRequestAccess && detail && (
-        <RequestAccessModal
-          app={detail.app}
-          onClose={() => setShowRequestAccess(false)}
-          onSubmitted={() => {
-            notify('Access request sent to Hub admins')
-            setShowRequestAccess(false)
-          }}
-        />
-      )}
-
-      {editingApp && (
-        <EditAppModal
-          app={editingApp}
-          onClose={() => setEditingApp(null)}
-          onSaved={async () => {
-            const slug = editingApp.slug
-            setEditingApp(null)
-            notify(`Saved ${slug}`)
-            await Promise.all([openApp(slug), refreshAll()])
-          }}
-        />
-      )}
+      <CreateInviteDialog
+        open={showInvite}
+        bundles={bundles}
+        onOpenChange={setShowInvite}
+        onCreated={loadNotifications}
+      />
 
       {toast && (
-        <div className="fixed right-5 bottom-5 z-50 rounded-xl bg-zinc-950 px-4 py-2.5 text-sm font-medium text-white shadow-lg dark:bg-white dark:text-zinc-950">
-          {toast}
+        <div className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2">
+          <Alert className="w-auto rounded-full px-4 py-2 shadow-lg">
+            <AlertDescription className="text-xs font-medium">{toast}</AlertDescription>
+          </Alert>
         </div>
       )}
     </div>
-  )
-}
-
-function ModalShell({
-  title,
-  onClose,
-  children,
-}: {
-  title: string
-  onClose: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900 dark:hover:bg-zinc-800 dark:hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  )
-}
-
-function CreateAppPromptModal({
-  onClose,
-  onCreated,
-}: {
-  onClose: () => void
-  onCreated: () => Promise<void>
-}) {
-  const [components, setComponents] = useState<Array<'mcp' | 'internal-app' | 'website'>>([
-    'mcp',
-    'internal-app',
-  ])
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [registerDraft, setRegisterDraft] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [result, setResult] = useState<{
-    slug: string
-    prompt: string
-    registered_draft: boolean
-  } | null>(null)
-
-  const toggleComponent = (c: 'mcp' | 'internal-app' | 'website') => {
-    setComponents((cur) => {
-      if (cur.includes(c)) {
-        if (cur.length === 1) return cur
-        return cur.filter((x) => x !== c)
-      }
-      return [...cur, c]
-    })
-  }
-
-  const primaryKind = components.includes('mcp') ? 'mcp' : 'webapp'
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      const res = await mcpCall<{ slug: string; prompt: string; registered_draft: boolean }>(
-        'create_app_prompt',
-        { kind: primaryKind, components, name, description, register_draft: registerDraft },
-      )
-      setResult(res)
-      if (res.registered_draft) await onCreated()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create prompt')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <ModalShell title="Create New App" onClose={onClose}>
-      {result ? (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-700 dark:text-emerald-400">
-              <Sparkles className="h-4 w-4" />
-              {result.registered_draft
-                ? `Private draft "${result.slug}" registered`
-                : `Starter prompt ready`}
-            </span>
-            <CopyButton value={result.prompt} label="Copy Prompt" />
-          </div>
-          <pre className="max-h-72 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 font-mono text-xs whitespace-pre-wrap text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-200">
-            {result.prompt}
-          </pre>
-          <p className="text-xs text-zinc-500">
-            Paste this prompt into Claude Code, Codex, or OpenCode. It starts as a private draft
-            with owner-only access guidance until a Hub admin publishes it to the organization.
-          </p>
-          <div className="flex justify-end">
-            <Button type="button" onClick={onClose}>
-              Done
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <form onSubmit={submit} className="space-y-5">
-          <FieldSet className="gap-2.5">
-            <div className="flex items-baseline justify-between gap-2">
-              <FieldLegend variant="label" className="mb-0">
-                Components
-              </FieldLegend>
-              <span className="text-xs text-muted-foreground">Multi-select</span>
-            </div>
-            <FieldGroup data-slot="checkbox-group" className="gap-2">
-              {(
-                [
-                  ['mcp', 'MCP Service', 'Rust, Turso'],
-                  ['internal-app', 'Internal App', 'Vite, shadcn/ui'],
-                  ['website', 'Website / E-Commerce', 'Next.js, SEO'],
-                ] as const
-              ).map(([k, title, subtitle]) => {
-                const active = components.includes(k)
-                const id = `component-${k}`
-                return (
-                  <FieldLabel
-                    key={k}
-                    htmlFor={id}
-                    className="cursor-pointer has-[>[data-slot=field]]:rounded-xl *:data-[slot=field]:px-3.5 *:data-[slot=field]:py-3"
-                  >
-                    <Field orientation="horizontal">
-                      <Checkbox
-                        id={id}
-                        checked={active}
-                        onCheckedChange={() => toggleComponent(k)}
-                      />
-                      <FieldContent className="gap-0.5">
-                        <FieldTitle>{title}</FieldTitle>
-                        <FieldDescription className="text-xs">{subtitle}</FieldDescription>
-                      </FieldContent>
-                    </Field>
-                  </FieldLabel>
-                )
-              })}
-            </FieldGroup>
-          </FieldSet>
-
-          <Field className="gap-1.5">
-            <FieldLabel htmlFor="new-app-name">App Name</FieldLabel>
-            <Input
-              id="new-app-name"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Inventory Watch"
-              required
-            />
-          </Field>
-
-          <Field className="gap-1.5">
-            <FieldLabel htmlFor="new-app-description">What should it do?</FieldLabel>
-            <Textarea
-              id="new-app-description"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              rows={3}
-              required
-              placeholder="Tracks warehouse stock across Salzburg & Vienna with low-stock alerts…"
-            />
-          </Field>
-
-          <Field orientation="horizontal" className="items-center gap-2.5">
-            <Checkbox
-              id="register-draft"
-              checked={registerDraft}
-              onCheckedChange={(checked) => setRegisterDraft(checked === true)}
-            />
-            <FieldLabel
-              htmlFor="register-draft"
-              className="cursor-pointer text-xs font-normal text-muted-foreground"
-            >
-              Reserve private draft in the catalog right away (visible only to you &amp; Hub admins)
-            </FieldLabel>
-          </Field>
-
-          {error && <p className="text-xs text-destructive">{error}</p>}
-
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={busy}>
-              <Terminal className="h-4 w-4" />
-              {busy ? 'Generating…' : 'Generate Starter Prompt'}
-            </Button>
-          </div>
-        </form>
-      )}
-    </ModalShell>
-  )
-}
-
-function CreateInviteModal({
-  bundles,
-  onClose,
-  onCreated,
-}: {
-  bundles: Bundle[]
-  onClose: () => void
-  onCreated: () => Promise<void>
-}) {
-  const [role, setRole] = useState<'editor' | 'admin'>('editor')
-  const [label, setLabel] = useState('')
-  const [selectedBundles, setSelectedBundles] = useState<string[]>([])
-  const [busy, setBusy] = useState(false)
-  const [created, setCreated] = useState<{ token: string; inviteLink: string } | null>(null)
-  const [error, setError] = useState('')
-
-  const toggleBundle = (slug: string) => {
-    setSelectedBundles((cur) =>
-      cur.includes(slug) ? cur.filter((x) => x !== slug) : [...cur, slug],
-    )
-  }
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      const res = await mcpCall<{ token: string }>('invite_create', {
-        role,
-        label,
-        bundles: selectedBundles,
-      })
-      const inviteLink = `${window.location.origin}/?invite=${encodeURIComponent(res.token)}`
-      setCreated({ token: res.token, inviteLink })
-      await onCreated()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create invite')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <ModalShell title="Create Zero-PII One-Time Invite" onClose={onClose}>
-      {created ? (
-        <div className="space-y-4">
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            This token is shown <strong>once</strong> (only its SHA-256 hash is stored). Send the
-            invite link out-of-band to your teammate:
-          </p>
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
-              <code className="overflow-x-auto font-mono text-xs">{created.inviteLink}</code>
-              <CopyButton value={created.inviteLink} label="Copy Link" />
-            </div>
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
-              <code className="overflow-x-auto font-mono text-xs">{created.token}</code>
-              <CopyButton value={created.token} label="Copy Token" />
-            </div>
-          </div>
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg bg-zinc-950 px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-zinc-950"
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      ) : (
-        <form onSubmit={submit} className="space-y-4">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-              Non-PII Label (optional)
-            </label>
-            <input
-              type="text"
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              placeholder="e.g. Anna · Marketing"
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm outline-none focus:border-zinc-900 dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-              Hub Role
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {(['editor', 'admin'] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => setRole(r)}
-                  className={`rounded-lg border px-3 py-2 text-xs font-medium ${
-                    role === r
-                      ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
-                      : 'border-zinc-200 text-zinc-700 dark:border-zinc-800 dark:text-zinc-300'
-                  }`}
-                >
-                  {r === 'editor' ? 'Member (editor)' : 'Hub Admin'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {bundles.length > 0 && (
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                Starter Bundles
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {bundles.map((b) => {
-                  const active = selectedBundles.includes(b.slug)
-                  return (
-                    <button
-                      key={b.slug}
-                      type="button"
-                      onClick={() => toggleBundle(b.slug)}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                        active
-                          ? 'border-zinc-950 bg-zinc-950 text-white dark:border-white dark:bg-white dark:text-zinc-950'
-                          : 'border-zinc-200 text-zinc-700 dark:border-zinc-800 dark:text-zinc-300'
-                      }`}
-                    >
-                      {b.name}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          {error && <p className="text-xs text-red-600">{error}</p>}
-
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-zinc-200 px-3.5 py-2 text-sm text-zinc-700 dark:border-zinc-800 dark:text-zinc-300"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded-lg bg-zinc-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-white dark:text-zinc-950"
-            >
-              {busy ? 'Creating…' : 'Create One-Time Invite'}
-            </button>
-          </div>
-        </form>
-      )}
-    </ModalShell>
-  )
-}
-
-function RequestAccessModal({
-  app,
-  onClose,
-  onSubmitted,
-}: {
-  app: AppDetail['app']
-  onClose: () => void
-  onSubmitted: () => void
-}) {
-  const [role, setRole] = useState(app.roles[0] ?? 'viewer')
-  const [reason, setReason] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      await mcpCall('access_request_create', {
-        app_slug: app.slug,
-        requested_role: role,
-        reason,
-      })
-      onSubmitted()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Request failed')
-      setBusy(false)
-    }
-  }
-
-  return (
-    <ModalShell title={`Request Access · ${app.name}`} onClose={onClose}>
-      <form onSubmit={submit} className="space-y-4">
-        <div>
-          <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-            Role
-          </label>
-          <select
-            value={role}
-            onChange={(e) => setRole(e.target.value)}
-            className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-950"
-          >
-            {(app.roles.length > 0 ? app.roles : ['viewer', 'editor', 'admin']).map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-400">
-            Reason
-          </label>
-          <textarea
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            rows={3}
-            placeholder="Brief context for Hub admins…"
-            className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm dark:border-zinc-800 dark:bg-zinc-950"
-          />
-        </div>
-        {error && <p className="text-xs text-red-600">{error}</p>}
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-zinc-200 px-3.5 py-2 text-sm text-zinc-700 dark:border-zinc-800 dark:text-zinc-300"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={busy}
-            className="rounded-lg bg-zinc-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-white dark:text-zinc-950"
-          >
-            {busy ? 'Sending…' : 'Send Request'}
-          </button>
-        </div>
-      </form>
-    </ModalShell>
-  )
-}
-
-function EditAppModal({
-  app,
-  onClose,
-  onSaved,
-}: {
-  app: AppDetail['app']
-  onClose: () => void
-  onSaved: () => Promise<void>
-}) {
-  const [name, setName] = useState(app.name)
-  const [tagline, setTagline] = useState(app.tagline)
-  const [url, setUrl] = useState(app.url)
-  const [healthUrl, setHealthUrl] = useState(app.health_url)
-  const [mcpResource, setMcpResource] = useState(app.mcp_resource)
-  const [repoUrl, setRepoUrl] = useState(app.repo_url)
-  const [roles, setRoles] = useState(app.roles.join(', '))
-  const [tags, setTags] = useState(app.tags.join(', '))
-  const [usageMd, setUsageMd] = useState(app.usage_md)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      await mcpCall('app_upsert', {
-        slug: app.slug,
-        name,
-        tagline,
-        kind: app.kind,
-        url,
-        health_url: healthUrl,
-        mcp_resource: mcpResource,
-        repo_url: repoUrl,
-        usage_md: usageMd,
-        roles: roles
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        tags: tags
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-      })
-      await onSaved()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Save failed')
-      setBusy(false)
-    }
-  }
-
-  return (
-    <ModalShell title={`Edit · ${app.slug}`} onClose={onClose}>
-      <form onSubmit={submit} className="space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-500">Name</label>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-500">Tagline</label>
-            <input
-              value={tagline}
-              onChange={(e) => setTagline(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-sm dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-500">App URL</label>
-            <input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-500">Health URL</label>
-            <input
-              value={healthUrl}
-              onChange={(e) => setHealthUrl(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-500">MCP Resource URL</label>
-            <input
-              value={mcpResource}
-              onChange={(e) => setMcpResource(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-500">Repository URL</label>
-            <input
-              value={repoUrl}
-              onChange={(e) => setRepoUrl(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-500">
-              Roles (lowest → highest, comma-separated)
-            </label>
-            <input
-              value={roles}
-              onChange={(e) => setRoles(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-zinc-500">
-              Tags (comma-separated)
-            </label>
-            <input
-              value={tags}
-              onChange={(e) => setTags(e.target.value)}
-              className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-1.5 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950"
-            />
-          </div>
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium text-zinc-500">
-            Usage &amp; Auth Guide (Markdown)
-          </label>
-          <textarea
-            value={usageMd}
-            onChange={(e) => setUsageMd(e.target.value)}
-            rows={6}
-            className="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950"
-          />
-        </div>
-        {error && <p className="text-xs text-red-600">{error}</p>}
-        <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-zinc-200 px-3.5 py-2 text-sm text-zinc-700 dark:border-zinc-800 dark:text-zinc-300"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={busy}
-            className="rounded-lg bg-zinc-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-white dark:text-zinc-950"
-          >
-            {busy ? 'Saving…' : 'Save Changes'}
-          </button>
-        </div>
-      </form>
-    </ModalShell>
   )
 }
