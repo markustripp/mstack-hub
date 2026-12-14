@@ -13,7 +13,6 @@ import type { AccessRequest, AppSummary, Bundle, MembersResult } from '@/types/h
 export type StaleAppItem = {
   app: AppSummary
   inactiveDays: number
-  daysUntilArchive: number
 }
 
 export function AccessView({
@@ -154,8 +153,8 @@ export function AccessView({
                   Inactive apps ({staleDays}+ days)
                 </CardTitle>
                 <CardDescription>
-                  Confirm if these apps are still needed. Unconfirmed apps are automatically
-                  archived 30 days after notice (backups remain intact).
+                  Review inactive apps: mark them active if still needed, or archive them to keep
+                  the catalog clean (backups remain intact).
                 </CardDescription>
               </div>
               <Badge variant="secondary">{staleApps.length} inactive</Badge>
@@ -163,7 +162,7 @@ export function AccessView({
           </CardHeader>
 
           <CardContent className="space-y-3">
-            {staleApps.map(({ app, inactiveDays, daysUntilArchive }) => (
+            {staleApps.map(({ app, inactiveDays }) => (
               <div
                 key={app.slug}
                 className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4"
@@ -182,9 +181,7 @@ export function AccessView({
                     </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    {daysUntilArchive > 0
-                      ? `Scheduled to archive in ${daysUntilArchive} days unless marked active.`
-                      : 'Ready to archive. No activity recorded during the 30-day notice period.'}
+                    No recorded sign-ins for {inactiveDays} days.
                   </p>
                 </div>
 

@@ -294,8 +294,7 @@ export function HubApp({
       .map((app) => {
         const lastMs = Date.parse(app.last_used_at!)
         const inactiveDays = Math.floor((nowMs - lastMs) / 86_400_000)
-        const daysUntilArchive = Math.max(0, thresholdDays + 30 - inactiveDays)
-        return { app, inactiveDays, daysUntilArchive }
+        return { app, inactiveDays }
       })
       .sort((a, b) => b.inactiveDays - a.inactiveDays)
   }, [apps, config.stale_days, isAdmin, setup.sub])
