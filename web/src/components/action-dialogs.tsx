@@ -477,3 +477,61 @@ export function CreateInviteDialog({
     </Dialog>
   )
 }
+
+export function TransferDialog({ app, issuer, onClose, onTransferred }: {
+  app: AppRecord
+  issuer: string
+  onClose: () => void
+  onTransferred: () => Promise<void>
+}) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const submit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    const fields = new FormData(e.currentTarget)
+    setBusy(true)
+    try {
+      await mcpCall('app_transfer_ownership', {
+        slug: app.slug,
+        iss: String(fields.get('iss')).trim(),
+        sub: String(fields.get('sub')).trim(),
+      })
+      await onTransferred()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Transfer failed')
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose() }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Transfer ownership of {app.name}</DialogTitle>
+          <DialogDescription>
+            Ask the new owner for the ID and issuer in their Account menu.
+            {app.kind === 'external-mcp'
+              ? ' Access at the external provider stays unchanged.'
+              : ' App admin rights move to the new owner. Separate grants and team access stay in place.'}
+          </DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" onSubmit={submit}>
+          <Field>
+            <FieldLabel htmlFor="owner-sub">New owner ID</FieldLabel>
+            <Input required id="owner-sub" name="sub" autoComplete="off" />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="owner-iss">Issuer</FieldLabel>
+            <Input required id="owner-iss" name="iss" type="url" defaultValue={issuer} />
+          </Field>
+          {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+            <Button type="submit" disabled={busy}>Transfer ownership</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}

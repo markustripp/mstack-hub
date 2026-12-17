@@ -28,6 +28,7 @@ export function AppDetailView({
   loading,
   isAdmin,
   currentSub,
+  currentIss,
   pinned,
   backLabel = 'Back to Catalog',
   onTogglePin,
@@ -35,19 +36,22 @@ export function AppDetailView({
   onRequestAccess,
   onEdit,
   onPublish,
+  onTransfer,
   onDelete,
 }: {
   detail: AppDetail | null
   loading: boolean
   isAdmin: boolean
   currentSub: string
+  currentIss: string
   pinned: boolean
   backLabel?: string
   onTogglePin: (slug: string) => void
   onBack: () => void
   onRequestAccess: (app: AppRecord) => void
   onEdit: (app: AppRecord) => void
-  onPublish: (app: AppRecord) => Promise<void>
+  onPublish: (app: AppRecord, visibility: 'private' | 'public') => Promise<void>
+  onTransfer: (app: AppRecord) => void
   onDelete: (app: AppRecord) => Promise<void>
 }) {
   if (loading || !detail) {
@@ -67,7 +71,7 @@ export function AppDetailView({
   }
 
   const { app, install_commands } = detail
-  const isOwner = app.owner_sub === currentSub
+  const isOwner = app.owner_iss === currentIss && app.owner_sub === currentSub
   const canEdit = isAdmin || (app.visibility === 'private' && isOwner)
 
   return (
@@ -99,7 +103,7 @@ export function AppDetailView({
               <ExternalLink className="size-3.5" />
             </Button>
           )}
-          {app.kind !== 'external-mcp' && (
+          {app.kind !== 'external-mcp' && app.my_role !== 'admin' && (
             <Button
               type="button"
               size="sm"
@@ -116,8 +120,13 @@ export function AppDetailView({
               Edit
             </Button>
           )}
+          {(isAdmin || isOwner) && (
+            <Button type="button" size="sm" variant="outline" onClick={() => onTransfer(app)}>
+              Transfer ownership
+            </Button>
+          )}
           {isAdmin && app.visibility === 'private' && (
-            <Button type="button" size="sm" onClick={() => void onPublish(app)}>
+            <Button type="button" size="sm" onClick={() => void onPublish(app, 'public')}>
               <Globe className="size-3.5" />
               Publish Org-Wide
             </Button>
@@ -213,6 +222,20 @@ export function AppDetailView({
             )}
           </div>
 
+          {app.kind === 'mcp' && app.status === 'draft' && app.mcp_resource && (
+            <Alert>
+              <Shield className="size-4" />
+              <AlertTitle>MCP endpoint awaiting approval</AlertTitle>
+              <AlertDescription>
+                A Hub admin must verify the endpoint before it can receive app roles.
+                {isAdmin && app.visibility === 'private' && (
+                  <Button type="button" size="sm" variant="outline" onClick={() => void onPublish(app, 'private')}>
+                    Activate privately
+                  </Button>
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
           {!app.has_access && app.kind !== 'external-mcp' && (
             <Alert>
               <Shield className="size-4" />

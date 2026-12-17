@@ -24,12 +24,14 @@ type LayoutMode = 'grid' | 'list'
 export function CatalogView({
   apps,
   currentSub,
+  currentIss,
   pinnedSlugs,
   onTogglePin,
   onOpenApp,
 }: {
   apps: AppSummary[]
   currentSub: string
+  currentIss: string
   pinnedSlugs: string[]
   onTogglePin: (slug: string) => void
   onOpenApp: (slug: string) => void
@@ -58,7 +60,7 @@ export function CatalogView({
           if (hasVerifiedTag ? !isVerifiedApp(app) : app.visibility !== 'public') return false
         }
         if (scope === 'mine') {
-          if (app.owner_sub !== currentSub && app.visibility !== 'private') return false
+          if (app.owner_iss !== currentIss || app.owner_sub !== currentSub) return false
         }
         if (access === 'ready' && !app.has_access) return false
         if (access === 'locked' && (app.has_access || app.kind === 'external-mcp')) return false
@@ -80,7 +82,7 @@ export function CatalogView({
         if (verDiff !== 0) return verDiff
         return a.name.localeCompare(b.name)
       })
-  }, [access, apps, category, currentSub, hasVerifiedTag, pinnedSet, query, scope])
+  }, [access, apps, category, currentIss, currentSub, hasVerifiedTag, pinnedSet, query, scope])
 
   const activeFilterCount =
     (scope !== 'all' ? 1 : 0) + (access !== 'all' ? 1 : 0) + (category !== 'all' ? 1 : 0)

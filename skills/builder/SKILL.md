@@ -11,7 +11,7 @@ Every team member can draft new apps privately and request company-wide publicat
 
 1. **Clarify access defaults first:**
    Before generating a new app, ask the owner briefly:
-   - Should the app start **owner-only** (with an `admin` role) until ready for the organization?
+   - The creator gets app admin rights. Who else should have access?
    - Which roles should it define (`viewer`, `editor`, `admin`), and are any routes public or restricted at the network layer (company IP / VPN)?
 2. **Generate a starter prompt + draft entry:**
    Call `create_app_prompt` with:
@@ -23,4 +23,4 @@ Every team member can draft new apps privately and request company-wide publicat
    - Tip: Document in `usage_md` both 3-5 concrete example prompts **and** the app's auth model (which actions require a Hub role vs. any signed-in user vs. network restriction).
    - Internal MCP services (`kind: "mcp"`) with a non-empty `mcp_resource` are automatically synced to `mstack-auth` via `/internal/resources`.
 4. **Publish to the organization:**
-   Ask a Hub admin to review the draft's roles & auth notes and call `app_publish` with `visibility: "public"` and `status: "live"`, then include the app in relevant role bundles via `bundle_upsert`.
+   A Hub admin verifies the MCP endpoint and roles. Use `app_publish` with `status` set to `live` and `visibility` set to `private` for the owner, or `public` for the organization. Add team access through `bundle_upsert`.

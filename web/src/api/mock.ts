@@ -62,7 +62,7 @@ export function setMockPersona(id: MockPersonaId): void {
 }
 
 function buildCommands(app: AppRecord): InstallCommands | null {
-  if (!app.mcp_resource) return null
+  if (!app.mcp_resource || app.status !== 'live') return null
   return {
     mcp_url: app.mcp_resource,
     claude_code: `claude mcp add --transport http ${app.slug} ${app.mcp_resource}`,
@@ -92,6 +92,7 @@ const state = {
       usage_md: `### What you can do\n\n- Draft, edit, and publish landing pages and blog posts directly from Claude or the web UI.\n- Upload and optimize images via \`/media\`.\n\n### Example prompts\n\n- "List all draft articles and summarize what is ready to publish."\n- "Update the hero headline on the pricing page and keep it as a draft for review."`,
       roles: ['viewer', 'editor', 'admin'],
       tags: ['verified', 'marketing', 'cms'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_markus_admin',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -114,6 +115,7 @@ const state = {
       usage_md: `### Live Stock & Low-Stock Alerts\n\n- Runs as a single Rust MCP service with an embedded Vite dashboard.\n- Both the browser UI and Claude call the exact same \`/mcp\` tools.\n\n### Example prompts\n\n- "Which SKUs in Salzburg are below reorder threshold?"\n- "Prepare a reorder draft for warehouse Vienna."`,
       roles: ['viewer', 'editor', 'admin'],
       tags: ['verified', 'operations', 'stock'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_anna_owner',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -134,6 +136,7 @@ const state = {
       usage_md: `### Analytics & KPI Queries\n\n- Read-only Parquet + DataFusion MCP service for reporting.\n- Safe to connect from new apps via \`/mcp\`.\n\n### Example prompts\n\n- "Compare Q4 gross margin by region vs last year."`,
       roles: ['viewer', 'editor'],
       tags: ['verified', 'data', 'analytics'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_markus_admin',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -154,6 +157,7 @@ const state = {
       usage_md: `### Company Knowledge Search\n\n- Indexes internal handbooks, SOPs, and architecture docs.\n\n### Example prompts\n\n- "Find our onboarding checklist and summarize the required approvals."`,
       roles: ['viewer', 'editor'],
       tags: ['verified', 'engineering', 'knowledge'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_markus_admin',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -174,6 +178,7 @@ const state = {
       usage_md: `### Structured Campaign Briefs\n\n- Pulls active content from Headcode CMS and tracks deliverables per campaign.\n\n### Example prompts\n\n- "Draft a Q1 product launch brief for DACH B2B customers."`,
       roles: ['viewer', 'editor'],
       tags: ['verified', 'marketing', 'campaigns'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_lukas_member',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -194,6 +199,7 @@ const state = {
       usage_md: `### Weekly Project Health\n\n- Collects short weekly updates per project and flags overdue deliverables.`,
       roles: ['viewer', 'editor'],
       tags: ['verified', 'operations', 'projects'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_anna_owner',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -214,6 +220,7 @@ const state = {
       usage_md: `### Approved Brand Assets\n\n- Always returns current brand guidelines and download links.`,
       roles: ['viewer', 'editor'],
       tags: ['marketing', 'brand'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_lukas_member',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -236,6 +243,7 @@ const state = {
       usage_md: `### Release Notes Assistant\n\n- Summarizes engineering releases in plain language for customer updates.`,
       roles: ['viewer', 'editor'],
       tags: ['engineering', 'releases'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_anna_owner',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -258,6 +266,7 @@ const state = {
       usage_md: `### Security & Sales Questionnaires\n\n- Search pre-approved answers for GDPR, hosting, backup, and SSO questions.`,
       roles: ['viewer', 'editor'],
       tags: ['verified', 'sales', 'compliance'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_markus_admin',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -278,6 +287,7 @@ const state = {
       usage_md: `### Private Draft (Owner Review)\n\nBuilt by Anna. Ready for IT review and org-wide publication once role definitions are confirmed.`,
       roles: ['viewer', 'editor', 'admin'],
       tags: ['operations', 'finance'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_anna_owner',
       health_status: 'up',
       health_checked_at: new Date().toISOString(),
@@ -298,6 +308,7 @@ const state = {
       usage_md: `### External SaaS Connector\n\nConnect HubSpot directly to Claude under your HubSpot permissions.`,
       roles: ['external'],
       tags: ['verified', 'sales', 'marketing', 'external'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_markus_admin',
       health_status: 'external',
       health_checked_at: null,
@@ -318,6 +329,7 @@ const state = {
       usage_md: `### External SaaS Connector\n\nAuthenticate with your delegated Shopify staff account.`,
       roles: ['external'],
       tags: ['sales', 'external'],
+      owner_iss: ISSUER,
       owner_sub: 'usr_markus_admin',
       health_status: 'external',
       health_checked_at: null,
@@ -462,17 +474,14 @@ const state = {
 }
 
 function effectiveRole(persona: MockPersona, appSlug: string): string | null {
+  const app = state.apps.find((a) => a.slug === appSlug)
+  if (app && app.kind !== 'external-mcp' && app.owner_iss === ISSUER && app.owner_sub === persona.sub) return 'admin'
   const direct = state.grants.find((g) => g.sub === persona.sub && g.app_slug === appSlug)
   if (direct) return direct.effect === 'deny' ? null : direct.role
   for (const bSlug of persona.bundles) {
     const b = state.bundles.find((x) => x.slug === bSlug)
     const hit = b?.apps.find((a) => a.app_slug === appSlug)
     if (hit) return hit.role
-  }
-  const app = state.apps.find((a) => a.slug === appSlug)
-  if (app?.owner_sub === persona.sub) return 'admin'
-  if (persona.hubRole === 'admin') {
-    return app?.kind === 'external-mcp' ? 'external' : 'admin'
   }
   return null
 }
@@ -496,10 +505,12 @@ function visibleApps(persona: MockPersona): AppSummary[] {
         roles: a.roles,
         tags: a.tags,
         owner_sub: a.owner_sub,
+        owner_iss: ISSUER,
+        review_since: a.review_since ?? a.created_at,
         health_status: a.health_status,
         health_checked_at: a.health_checked_at,
-        usage_count: a.usage_count ?? 24,
-        last_used_at: a.last_used_at ?? daysAgoIso(3),
+        usage_count: a.usage_count ?? 0,
+        last_used_at: a.last_used_at ?? null,
         my_role: role,
         has_access: role !== null,
       }
@@ -513,9 +524,27 @@ export async function mockMcpCall<T = unknown>(
   const persona = getMockPersona()
   const isAdmin = persona.hubRole === 'admin'
 
+  if (state.members.some((m) => m.sub === persona.sub && m.suspended)) throw new Error('Hub membership suspended.')
   switch (name) {
+    case 'member_suspend': {
+      const member = state.members.find((m) => m.iss === args.iss && m.sub === args.sub)
+      if (!isAdmin || !member || member.sub === persona.sub) throw new Error('Cannot change this member.')
+      member.suspended = Boolean(args.suspended)
+      return { ok: true } as T
+    }
+    case 'app_transfer_ownership': {
+      const app = state.apps.find((a) => a.slug === args.slug)
+      if (!app || (!isAdmin && app.owner_sub !== persona.sub)) throw new Error('Only owners and Hub admins can transfer.')
+      const member = state.members.find((m) => m.iss === args.iss && m.sub === args.sub && !m.suspended)
+      if (!member || member.sub === app.owner_sub) throw new Error('Choose a different active member.')
+      app.owner_iss = member.iss
+      app.owner_sub = member.sub
+      return { ok: true } as T
+    }
     case 'my_setup': {
-      const apps = visibleApps(persona)
+      const apps = visibleApps(persona).filter(
+        (a) => a.status !== 'deprecated' && (a.visibility === 'public' || a.owner_sub === persona.sub),
+      )
       const accessible = apps
         .filter((a) => a.has_access)
         .map((a) => {
@@ -531,6 +560,7 @@ export async function mockMcpCall<T = unknown>(
         })
       const requestable = apps.filter((a) => !a.has_access).map((a) => a.slug)
       const res: MySetupResult = {
+        iss: ISSUER,
         sub: persona.sub,
         hub_role: persona.hubRole,
         bundles: persona.bundles,
@@ -546,12 +576,12 @@ export async function mockMcpCall<T = unknown>(
     case 'app_get': {
       const slug = String(args.slug ?? '')
       const raw = state.apps.find((a) => a.slug === slug)
-      if (!raw) throw new Error(`App '${slug}' not found`)
-      const role = effectiveRole(persona, slug)
-      const app: AppRecord = { ...raw, my_role: role, has_access: role !== null }
+      const summary = visibleApps(persona).find((a) => a.slug === slug)
+      if (!raw || !summary) throw new Error(`App '${slug}' not found`)
+      const app: AppRecord = { ...raw, ...summary }
       const detail: AppDetail = {
         app,
-        install_commands: role ? buildCommands(app) : null,
+        install_commands: app.has_access ? buildCommands(app) : null,
       }
       return detail as T
     }
@@ -593,6 +623,7 @@ export async function mockMcpCall<T = unknown>(
       const decision = String(args.decision ?? '')
       const req = state.requests.find((r) => r.id === id)
       if (!req) throw new Error('Request not found')
+      if (req.status !== 'pending') throw new Error('Request already resolved')
       const app = state.apps.find((a) => a.slug === req.app_slug)
       const isOwner = app?.owner_sub === persona.sub
       if (!isAdmin && !isOwner) throw new Error('Only a Hub admin or the app owner can decide.')
@@ -659,11 +690,14 @@ export async function mockMcpCall<T = unknown>(
     }
 
     case 'app_publish': {
+      if (!isAdmin) throw new Error('Only Hub admins can publish or archive apps.')
       const slug = String(args.slug ?? '')
       const app = state.apps.find((a) => a.slug === slug)
       if (!app) throw new Error('App not found')
       app.visibility = args.visibility === 'private' ? 'private' : 'public'
-      app.status = (args.status as 'draft' | 'live' | 'deprecated') ?? 'live'
+      const status = (args.status as 'draft' | 'live' | 'deprecated') ?? 'live'
+      if (status === 'live' && app.status !== 'live') app.review_since = new Date().toISOString()
+      app.status = status
       app.updated_at = new Date().toISOString()
       return app as T
     }
@@ -672,7 +706,8 @@ export async function mockMcpCall<T = unknown>(
       const slug = String(args.slug ?? '')
       const app = state.apps.find((a) => a.slug === slug)
       if (!app) throw new Error('App not found')
-      app.last_used_at = new Date().toISOString()
+      if (!isAdmin && app.owner_sub !== persona.sub) throw new Error('Only admins and owners can keep apps active.')
+      app.review_since = new Date().toISOString()
       app.updated_at = new Date().toISOString()
       return app as T
     }
@@ -712,6 +747,7 @@ export async function mockMcpCall<T = unknown>(
           roles: ['viewer', 'editor', 'admin'],
           tags: ['internal'],
           owner_sub: persona.sub,
+          owner_iss: ISSUER,
           health_status: 'unknown',
           health_checked_at: null,
           created_at: now,

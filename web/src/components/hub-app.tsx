@@ -33,7 +33,7 @@ import type {
   MySetupResult,
 } from '@/types/hub'
 import { AccessView, type StaleAppItem } from './access-view'
-import { CreateInviteDialog, EditAppDialog, RequestAccessDialog } from './action-dialogs'
+import { CreateInviteDialog, EditAppDialog, RequestAccessDialog, TransferDialog } from './action-dialogs'
 import { AppDetailView } from './app-detail-view'
 import { CatalogView } from './catalog-view'
 import { CreateAppView } from './create-app-view'
@@ -42,8 +42,8 @@ import { MySetupView } from './my-setup-view'
 
 type PageId = 'home' | 'catalog' | 'setup' | 'notifications' | 'create'
 
-function loadPinnedSlugs(sub: string, apps: AppSummary[]): string[] {
-  const key = `mstack-hub:pinned:${sub}`
+function loadPinnedSlugs(user: MySetupResult, apps: AppSummary[]): string[] {
+  const key = `mstack-hub:pinned:${user.iss}:${user.sub}`
   try {
     const raw = window.localStorage.getItem(key)
     if (raw) {
@@ -151,7 +151,7 @@ export function HubApp({
   const [setup, setSetup] = useState<MySetupResult>(initialSetup)
   const [apps, setApps] = useState<AppSummary[]>(initialApps)
   const [pinnedSlugs, setPinnedSlugs] = useState<string[]>(() =>
-    loadPinnedSlugs(initialSetup.sub, initialApps),
+    loadPinnedSlugs(initialSetup, initialApps),
   )
 
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null)
@@ -168,12 +168,13 @@ export function HubApp({
 
   const [showInvite, setShowInvite] = useState(false)
   const [requestTarget, setRequestTarget] = useState<AppSummary | null>(null)
+  const [transfer, setTransfer] = useState<AppRecord | null>(null)
   const [editingApp, setEditingApp] = useState<AppRecord | null>(null)
 
   const isAdmin = setup.hub_role === 'admin'
   const ownedSlugs = useMemo(
-    () => new Set(apps.filter((a) => a.owner_sub === setup.sub).map((a) => a.slug)),
-    [apps, setup.sub],
+    () => new Set(apps.filter((a) => a.owner_iss === setup.iss && a.owner_sub === setup.sub).map((a) => a.slug)),
+    [apps, setup.iss, setup.sub],
   )
 
   const notify = useCallback((msg: string) => {
@@ -186,17 +187,17 @@ export function HubApp({
       setPinnedSlugs((prev) => {
         const next = prev.includes(slug) ? prev.filter((s) => s !== slug) : [slug, ...prev]
         try {
-          window.localStorage.setItem(`mstack-hub:pinned:${setup.sub}`, JSON.stringify(next))
+          window.localStorage.setItem(`mstack-hub:pinned:${setup.iss}:${setup.sub}`, JSON.stringify(next))
         } catch {
           // ignore storage errors
         }
         return next
       })
     },
-    [setup.sub],
+    [setup.iss, setup.sub],
   )
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (closeDetail = false) => {
     setRefreshing(true)
     try {
       const [s, a, r] = await Promise.all([
@@ -209,7 +210,7 @@ export function HubApp({
       setSetup(s)
       setApps(a.apps)
       setRequests(r.requests)
-      if (selectedSlug) {
+      if (selectedSlug && !closeDetail) {
         const d = await mcpCall<AppDetail>('app_get', { slug: selectedSlug })
         setDetail(d)
       }
@@ -273,31 +274,27 @@ export function HubApp({
       requests.filter(
         (r) =>
           r.status === 'pending' &&
-          (isAdmin || (ownedSlugs.has(r.app_slug) && r.sub !== setup.sub)),
+          (isAdmin || (ownedSlugs.has(r.app_slug) && (r.iss !== setup.iss || r.sub !== setup.sub))),
       ).length,
-    [isAdmin, ownedSlugs, requests, setup.sub],
+    [isAdmin, ownedSlugs, requests, setup.iss, setup.sub],
   )
 
   const staleApps = useMemo<StaleAppItem[]>(() => {
     const thresholdDays = config.stale_days > 0 ? config.stale_days : 90
     const nowMs = Date.now()
     return apps
-      .filter((app) => {
-        if (app.status !== 'live' || app.kind === 'external-mcp') return false
-        if (!isAdmin && app.owner_sub !== setup.sub) return false
-        if (!app.last_used_at) return false
-        const lastMs = Date.parse(app.last_used_at)
-        if (!Number.isFinite(lastMs)) return false
+      .flatMap((app) => {
+        if (app.status !== 'live' || app.kind !== 'mcp' || !app.mcp_resource) return []
+        if (!isAdmin && !ownedSlugs.has(app.slug)) return []
+        const lastMs = Math.max(
+          Date.parse(app.last_used_at ?? '') || 0,
+          Date.parse(app.review_since ?? '') || 0,
+        )
         const inactiveDays = Math.floor((nowMs - lastMs) / 86_400_000)
-        return inactiveDays >= thresholdDays
-      })
-      .map((app) => {
-        const lastMs = Date.parse(app.last_used_at!)
-        const inactiveDays = Math.floor((nowMs - lastMs) / 86_400_000)
-        return { app, inactiveDays }
+        return lastMs && inactiveDays >= thresholdDays ? [{ app, inactiveDays }] : []
       })
       .sort((a, b) => b.inactiveDays - a.inactiveDays)
-  }, [apps, config.stale_days, isAdmin, setup.sub])
+  }, [apps, config.stale_days, isAdmin, ownedSlugs])
 
   const notificationCount = actionablePendingCount + staleApps.length
 
@@ -402,9 +399,10 @@ export function HubApp({
                         {setup.hub_role ?? 'member'}
                       </Badge>
                     </div>
-                    <p className="truncate font-mono text-[11px] font-normal text-muted-foreground">
+                    <p className="break-all font-mono text-[11px] font-normal text-muted-foreground">
                       {setup.sub}
                     </p>
+                    <p className="break-all text-[11px] font-normal text-muted-foreground">{setup.iss}</p>
                     {setup.bundles.length > 0 && (
                       <p className="text-[11px] font-normal text-muted-foreground">
                         Teams: {setup.bundles.join(', ')}
@@ -484,6 +482,7 @@ export function HubApp({
             <AccessView
               loading={loadingAccess}
               isAdmin={isAdmin}
+              currentIss={setup.iss}
               currentSub={setup.sub}
               ownedSlugs={ownedSlugs}
               requests={requests}
@@ -491,6 +490,15 @@ export function HubApp({
               staleDays={config.stale_days}
               bundles={bundles}
               members={members}
+              onSuspend={async (member) => {
+                try {
+                  await mcpCall('member_suspend', { iss: member.iss, sub: member.sub, suspended: !member.suspended })
+                  notify(member.suspended ? 'Hub access restored' : 'Hub access suspended')
+                  await loadNotifications()
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : 'Could not change Hub access')
+                }
+              }}
               onResolveRequest={async (req, decision) => {
                 await mcpCall('access_request_resolve', {
                   request_id: req.id,
@@ -501,7 +509,7 @@ export function HubApp({
                     ? `Approved ${req.app_slug}:${req.requested_role}`
                     : 'Request denied',
                 )
-                await Promise.all([loadNotifications(), refreshAll()])
+                await refreshAll()
               }}
               onKeepAppActive={async (app) => {
                 await mcpCall('app_keep_active', { slug: app.slug })
@@ -526,6 +534,7 @@ export function HubApp({
             detail={detail}
             loading={loadingDetail}
             isAdmin={isAdmin}
+            currentIss={setup.iss}
             currentSub={setup.sub}
             pinned={pinnedSlugs.includes(selectedSlug)}
             backLabel={returnPage === 'home' ? 'Back to Home' : 'Back to Catalog'}
@@ -537,14 +546,15 @@ export function HubApp({
             }}
             onRequestAccess={(app) => setRequestTarget(app)}
             onEdit={(app) => setEditingApp(app)}
-            onPublish={async (app) => {
-              await mcpCall('app_publish', {
-                slug: app.slug,
-                visibility: 'public',
-                status: 'live',
-              })
-              notify(`Published ${app.name} to the organization`)
-              await refreshAll()
+            onTransfer={setTransfer}
+            onPublish={async (app, visibility) => {
+              try {
+                await mcpCall('app_publish', { slug: app.slug, visibility, status: 'live' })
+                notify(visibility === 'private' ? 'Private endpoint activated' : `Published ${app.name} to the organization`)
+                await refreshAll()
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Could not activate app')
+              }
             }}
             onDelete={async (app) => {
               await mcpCall('app_delete', { slug: app.slug })
@@ -557,6 +567,7 @@ export function HubApp({
         ) : (
           <CatalogView
             apps={apps}
+            currentIss={setup.iss}
             currentSub={setup.sub}
             pinnedSlugs={pinnedSlugs}
             onTogglePin={togglePin}
@@ -575,6 +586,20 @@ export function HubApp({
           if (page === 'notifications') await loadNotifications()
         }}
       />
+
+      {transfer && (
+        <TransferDialog
+          app={transfer}
+          issuer={setup.iss}
+          onClose={() => setTransfer(null)}
+          onTransferred={async () => {
+            setTransfer(null)
+            navigateTo('catalog')
+            await refreshAll(true)
+            notify('Ownership transferred')
+          }}
+        />
+      )}
 
       {editingApp && (
         <EditAppDialog

@@ -28,6 +28,7 @@ const USAGE: &str = "usage: mstack-hub [serve | migrate
                    | invite create <editor|admin> [label]
                    | member add <iss> <sub> <editor|admin> [label]
                    | bundle assign <iss> <sub> <bundle-slug> [label]
+                   | owner bind <slug> <iss> <sub>
                    | seed <seed.json>
                    | backup <dest.db>]";
 
@@ -54,6 +55,17 @@ async fn main() -> Result<()> {
         ["bundle", "assign", iss, sub, bundle] => assign_bundle(&db, iss, sub, bundle, "").await,
         ["bundle", "assign", iss, sub, bundle, label] => {
             assign_bundle(&db, iss, sub, bundle, label).await
+        }
+        ["owner", "bind", slug, iss, sub] => {
+            let changed = db.connect()?.execute(
+                "UPDATE apps SET owner_iss = ?2 WHERE slug = ?1 AND owner_iss = '' AND owner_sub = ?3 \
+                 AND EXISTS (SELECT 1 FROM members WHERE iss = ?2 AND sub = ?3)",
+                (*slug, iss.trim_end_matches('/'), *sub),
+            ).await?;
+            if changed != 1 {
+                bail!("No matching legacy owner and member found");
+            }
+            Ok(())
         }
         ["seed", file] => {
             let payload: SeedFile = serde_json::from_str(&std::fs::read_to_string(file)?)?;
@@ -300,13 +312,14 @@ async fn seed(db: &Db, file: SeedFile) -> Result<(usize, usize)> {
                 "INSERT INTO apps (
                     slug, name, tagline, kind, visibility, status, url, health_url,
                     mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub,
-                    created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'seed', ?14, ?14)
+                    created_at, updated_at, review_since
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'seed', ?14, ?14, CASE WHEN ?6 = 'live' THEN ?14 END)
                  ON CONFLICT (slug) DO UPDATE SET
                     name = excluded.name,
                     tagline = excluded.tagline,
                     kind = excluded.kind,
                     visibility = excluded.visibility,
+                    review_since = CASE WHEN apps.status != 'live' AND excluded.status = 'live' THEN excluded.updated_at ELSE apps.review_since END,
                     status = excluded.status,
                     url = excluded.url,
                     health_url = excluded.health_url,

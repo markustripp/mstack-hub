@@ -127,6 +127,38 @@ ALTER TABLE apps ADD COLUMN usage_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE apps ADD COLUMN last_used_at TEXT;
 ";
 
+// Legacy subjects cannot identify an issuer on their own. Bind them explicitly via the CLI.
+pub const MIGRATION_OWNERS_SQL: &str = "
+ALTER TABLE apps ADD COLUMN owner_iss TEXT NOT NULL DEFAULT '';
+ALTER TABLE apps ADD COLUMN review_since TEXT;
+UPDATE apps SET review_since = updated_at WHERE status = 'live';
+UPDATE access_requests SET status = 'denied', resolution_note = 'App or member no longer exists'
+WHERE status = 'pending' AND (app_slug NOT IN (SELECT slug FROM apps)
+    OR NOT EXISTS (SELECT 1 FROM members m WHERE m.iss = access_requests.iss AND m.sub = access_requests.sub));
+";
+
+impl AppRecord {
+    fn owned_by(&self, caller: &Caller) -> bool {
+        self.has_owner(&caller.iss, &caller.sub)
+    }
+
+    fn has_owner(&self, iss: &str, sub: &str) -> bool {
+        !iss.is_empty() && !sub.is_empty() && self.owner_iss == iss && self.owner_sub == sub
+    }
+
+    fn owner_admin(&self, iss: &str, sub: &str) -> bool {
+        self.kind != "external-mcp" && self.has_owner(iss, sub)
+    }
+
+    fn visible_to(&self, caller: &Caller, is_admin: bool) -> bool {
+        self.visibility == "public" || self.owned_by(caller) || is_admin
+    }
+
+    fn private_owner(&self, caller: &Caller) -> bool {
+        self.visibility == "private" && self.owned_by(caller)
+    }
+}
+
 const VALID_KINDS: [&str; 4] = ["mcp", "webapp", "claude-app", "external-mcp"];
 const VALID_VISIBILITIES: [&str; 2] = ["private", "public"];
 const VALID_STATUSES: [&str; 3] = ["draft", "live", "deprecated"];
@@ -281,7 +313,7 @@ impl Hub {
             .run(async {
                 let conn = self.db.connect().map_err(internal)?;
                 let records = load_all_apps(&conn).await.map_err(internal)?;
-                let role_map = effective_roles_for_user(&conn, &caller.iss, &caller.sub)
+                let role_map = effective_roles_for_user(&conn, &records, &caller.iss, &caller.sub)
                     .await
                     .map_err(internal)?;
 
@@ -291,9 +323,7 @@ impl Hub {
 
                 let mut apps = Vec::new();
                 for app in records {
-                    let visible =
-                        app.visibility == "public" || app.owner_sub == caller.sub || is_admin;
-                    if !visible {
+                    if !app.visible_to(caller, is_admin) {
                         continue;
                     }
                     if let Some(v) = vis_filter
@@ -315,8 +345,7 @@ impl Hub {
                         continue;
                     }
                     let my_role = role_map.get(&app.slug).cloned();
-                    let has_access = my_role.is_some()
-                        || (app.visibility == "private" && app.owner_sub == caller.sub);
+                    let has_access = my_role.is_some();
                     apps.push(AppSummary {
                         slug: app.slug,
                         name: app.name,
@@ -329,6 +358,8 @@ impl Hub {
                         roles: app.roles,
                         tags: app.tags,
                         owner_sub: app.owner_sub,
+                        owner_iss: app.owner_iss,
+                        review_since: app.review_since,
                         health_status: app.health_status,
                         health_checked_at: app.health_checked_at,
                         usage_count: app.usage_count,
@@ -363,14 +394,13 @@ impl Hub {
                 let Some(mut app) = load_app(&conn, &params.slug).await.map_err(internal)? else {
                     return Err(refused(format!("App '{}' not found.", params.slug)));
                 };
-                if app.visibility == "private" && app.owner_sub != caller.sub && !is_admin {
+                if !app.visible_to(caller, is_admin) {
                     return Err(refused(format!("App '{}' not found.", params.slug)));
                 }
                 let my_role = effective_role(&conn, &caller.iss, &caller.sub, &app.slug)
                     .await
                     .map_err(internal)?;
-                app.has_access = my_role.is_some()
-                    || (app.visibility == "private" && app.owner_sub == caller.sub);
+                app.has_access = my_role.is_some();
                 app.my_role = my_role;
                 let install_commands = build_install_commands(&app);
                 Ok(Json(AppDetail {
@@ -413,15 +443,6 @@ impl Hub {
                 let conn = self.db.connect().map_err(internal)?;
                 let existing = load_app(&conn, &slug).await.map_err(internal)?;
 
-                if let Some(ref ex) = existing
-                    && !is_admin
-                    && (ex.visibility != "private" || ex.owner_sub != caller.sub)
-                {
-                    return Err(refused(
-                        "Only hub admins can edit public apps or another user's private draft.",
-                    ));
-                }
-
                 let visibility = match params.visibility.as_deref() {
                     Some(v) => {
                         if !VALID_VISIBILITIES.contains(&v) {
@@ -461,20 +482,14 @@ impl Hub {
                         }),
                 };
 
-                let roles = normalize_list(params.roles);
+                let mut roles = normalize_list(params.roles);
+                if params.kind != "external-mcp" && !roles.iter().any(|r| r == "admin") {
+                    roles.push("admin".into());
+                }
                 let tags = normalize_list(params.tags);
                 let roles_json = serde_json::to_string(&roles).map_err(internal)?;
                 let tags_json = serde_json::to_string(&tags).map_err(internal)?;
-                let owner_sub = existing
-                    .as_ref()
-                    .map(|e| e.owner_sub.clone())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| caller.sub.clone());
                 let now = Utc::now().to_rfc3339();
-                let created_at = existing
-                    .as_ref()
-                    .map(|e| e.created_at.clone())
-                    .unwrap_or_else(|| now.clone());
 
                 let mcp_resource = params.mcp_resource.trim().trim_end_matches('/').to_string();
                 let url = params.url.trim().to_string();
@@ -483,17 +498,35 @@ impl Hub {
                 let tagline = params.tagline.trim().to_string();
 
                 db::transaction(&conn, internal, || async {
+                    let current = load_app(&conn, &slug).await.map_err(internal)?;
+                    if current.is_none() {
+                        require_active_member(&conn, &caller.iss, &caller.sub).await?;
+                    }
+                    if !is_admin {
+                        if visibility == "public" || current.as_ref().is_some_and(|app| !app.private_owner(caller)) {
+                            return Err(refused("Only Hub admins can edit public apps or another user's draft."));
+                        }
+                        // A self-declared URL must never mint an admin token for another service.
+                        if status == "live" && !current.as_ref().is_some_and(|app|
+                            app.status == "live" && app.mcp_resource == mcp_resource && app.kind == params.kind) {
+                            return Err(refused("Save as a draft. A Hub admin must activate the resource."));
+                        }
+                    }
+                    if status == "live" && params.kind == "mcp" {
+                        check_resource(&conn, &slug, &mcp_resource).await?;
+                    }
                     conn.execute(
                         "INSERT INTO apps (
                             slug, name, tagline, kind, visibility, status, url, health_url,
                             mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub,
-                            created_at, updated_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                            created_at, updated_at, owner_iss, review_since
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, CASE WHEN ?6 = 'live' THEN ?15 END)
                          ON CONFLICT (slug) DO UPDATE SET
                             name = excluded.name,
                             tagline = excluded.tagline,
                             kind = excluded.kind,
                             visibility = excluded.visibility,
+                            review_since = CASE WHEN apps.status != 'live' AND excluded.status = 'live' THEN excluded.updated_at ELSE apps.review_since END,
                             status = excluded.status,
                             url = excluded.url,
                             health_url = excluded.health_url,
@@ -517,9 +550,9 @@ impl Hub {
                             params.usage_md.as_str(),
                             roles_json.as_str(),
                             tags_json.as_str(),
-                            owner_sub.as_str(),
-                            created_at.as_str(),
+                            caller.sub.as_str(),
                             now.as_str(),
+                            caller.iss.as_str(),
                         ),
                     )
                     .await
@@ -552,8 +585,7 @@ impl Hub {
                 let my_role = effective_role(&conn, &caller.iss, &caller.sub, &app.slug)
                     .await
                     .map_err(internal)?;
-                app.has_access = my_role.is_some()
-                    || (app.visibility == "private" && app.owner_sub == caller.sub);
+                app.has_access = my_role.is_some();
                 app.my_role = my_role;
                 Ok(Json(app))
             })
@@ -599,17 +631,24 @@ impl Hub {
                 let now = Utc::now().to_rfc3339();
 
                 db::transaction(&conn, internal, || async {
-                    conn.execute(
-                        "UPDATE apps SET visibility = ?1, status = ?2, updated_at = ?3 WHERE slug = ?4",
+                    if next_status == "live" && existing.kind == "mcp" {
+                        check_resource(&conn, &params.slug, &existing.mcp_resource).await?;
+                    }
+                    let changed = conn.execute(
+                        "UPDATE apps SET visibility = ?1, status = ?2, updated_at = ?3, \
+                         review_since = CASE WHEN status != 'live' AND ?2 = 'live' THEN ?3 ELSE review_since END WHERE slug = ?4 AND mcp_resource = ?5 AND kind = ?6",
                         (
                             params.visibility.as_str(),
                             next_status.as_str(),
                             now.as_str(),
                             params.slug.as_str(),
+                            existing.mcp_resource.as_str(),
+                            existing.kind.as_str(),
                         ),
                     )
                     .await
                     .map_err(internal)?;
+                    if changed != 1 { return Err(refused("App changed. Review it before publishing.")); }
                     members::audit(
                         &conn,
                         &caller.sub,
@@ -638,12 +677,60 @@ impl Hub {
                 let my_role = effective_role(&conn, &caller.iss, &caller.sub, &app.slug)
                     .await
                     .map_err(internal)?;
-                app.has_access = my_role.is_some()
-                    || (app.visibility == "private" && app.owner_sub == caller.sub);
+                app.has_access = my_role.is_some();
                 app.my_role = my_role;
                 Ok(Json(app))
             })
             .await
+    }
+
+    #[tool(
+        description = "Transfer one app to an active Hub member (iss, sub). Only its current owner or a Hub admin can transfer it. Independent grants and bundles stay in place."
+    )]
+    async fn app_transfer_ownership(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<TransferOwnershipParams>,
+    ) -> Result<Json<OkResult>, ErrorData> {
+        let access = self
+            .access(&parts, "app_transfer_ownership", AccessKind::Admin)
+            .await?
+            .with_target(&params.slug);
+        access.require(Role::Editor, "transfer ownership")?;
+        let (caller, is_admin) = (access.caller, access.is_admin());
+        access.run(async {
+            let iss = params.iss.as_deref().unwrap_or(&caller.iss).trim_end_matches('/');
+            let sub = params.sub.trim();
+            let conn = self.db.connect().map_err(internal)?;
+            db::transaction(&conn, internal, || async {
+                let app = load_app(&conn, &params.slug).await.map_err(internal)?
+                    .ok_or_else(|| refused("App not found."))?;
+                if !is_admin && !app.owned_by(caller) {
+                    return Err(refused("Only the current owner or a Hub admin can transfer this app."));
+                }
+                require_active_member(&conn, &caller.iss, &caller.sub).await?;
+                if app.has_owner(iss, sub) {
+                    return Err(refused("This member already owns the app."));
+                }
+                require_active_member(&conn, iss, sub).await?;
+                if app.kind != "external-mcp" && conn.query(
+                    "SELECT 1 FROM grants WHERE app_slug=?1 AND iss=?2 AND sub=?3 AND effect='deny' AND (expires_at IS NULL OR expires_at>?4)",
+                    (app.slug.as_str(), iss, sub, Utc::now().to_rfc3339()),
+                ).await.map_err(internal)?.next().await.map_err(internal)?.is_some() {
+                    return Err(refused("Access is denied for this member. A Hub admin must review the denial first."));
+                }
+                conn.execute(
+                    "UPDATE apps SET owner_iss=?1,owner_sub=?2,updated_at=?3 WHERE slug=?4",
+                    (iss, sub, Utc::now().to_rfc3339(), app.slug.as_str()),
+                ).await.map_err(internal)?;
+                members::audit(&conn, &caller.sub, "app_transfer_ownership", json!({
+                    "slug": app.slug, "actor_iss": caller.iss,
+                    "from": {"iss": app.owner_iss, "sub": app.owner_sub},
+                    "to": {"iss": iss, "sub": sub}
+                })).await.map_err(internal)?;
+                Ok(Json(OkResult { ok: true }))
+            }).await
+        }).await
     }
 
     #[tool(
@@ -663,16 +750,16 @@ impl Hub {
         access
             .run(async {
                 let conn = self.db.connect().map_err(internal)?;
-                let Some(existing) = load_app(&conn, &params.slug).await.map_err(internal)? else {
-                    return Err(refused(format!("App '{}' not found.", params.slug)));
-                };
-                if !is_admin
-                    && (existing.visibility != "private" || existing.owner_sub != caller.sub)
-                {
-                    return Err(refused("Only hub admins can delete public apps."));
-                }
-
                 db::transaction(&conn, internal, || async {
+                    let Some(existing) = load_app(&conn, &params.slug).await.map_err(internal)? else {
+                        return Err(refused(format!("App '{}' not found.", params.slug)));
+                    };
+                    if !is_admin
+                        && !existing.private_owner(caller)
+                    {
+                        return Err(refused("Only hub admins can delete public apps."));
+                    }
+
                     conn.execute(
                         "DELETE FROM bundle_apps WHERE app_slug = ?1",
                         [params.slug.as_str()],
@@ -685,6 +772,10 @@ impl Hub {
                     )
                     .await
                     .map_err(internal)?;
+                    conn.execute(
+                        "UPDATE access_requests SET status = 'denied', resolved_by = ?2, resolved_at = ?3, resolution_note = 'App deleted' WHERE app_slug = ?1 AND status = 'pending'",
+                        (params.slug.as_str(), caller.sub.as_str(), Utc::now().to_rfc3339()),
+                    ).await.map_err(internal)?;
                     conn.execute("DELETE FROM apps WHERE slug = ?1", [params.slug.as_str()])
                         .await
                         .map_err(internal)?;
@@ -723,10 +814,10 @@ impl Hub {
                 let bundles = list_user_bundles(&conn, &caller.iss, &caller.sub)
                     .await
                     .map_err(internal)?;
-                let role_map = effective_roles_for_user(&conn, &caller.iss, &caller.sub)
+                let apps = load_all_apps(&conn).await.map_err(internal)?;
+                let role_map = effective_roles_for_user(&conn, &apps, &caller.iss, &caller.sub)
                     .await
                     .map_err(internal)?;
-                let apps = load_all_apps(&conn).await.map_err(internal)?;
 
                 let mut accessible_apps = Vec::new();
                 let mut requestable_apps = Vec::new();
@@ -735,13 +826,11 @@ impl Hub {
                     if app.status == "deprecated" {
                         continue;
                     }
-                    let visible = app.visibility == "public" || app.owner_sub == caller.sub;
-                    if !visible {
+                    if !app.visible_to(caller, false) {
                         continue;
                     }
                     let my_role = role_map.get(&app.slug).cloned();
-                    let has_access = my_role.is_some()
-                        || (app.visibility == "private" && app.owner_sub == caller.sub);
+                    let has_access = my_role.is_some();
                     if has_access {
                         let install_commands = build_install_commands(&app);
                         accessible_apps.push(SetupEntry {
@@ -758,6 +847,7 @@ impl Hub {
                 }
 
                 Ok(Json(MySetupResult {
+                    iss: caller.iss.clone(),
                     sub: caller.sub.clone(),
                     hub_role: hub_role.map(|r| r.as_str().into()),
                     bundles,
@@ -780,7 +870,7 @@ impl Hub {
             .access(&parts, "create_app_prompt", AccessKind::Write)
             .await?;
         access.require(Role::Editor, "generate app starter prompts")?;
-        let caller = access.caller;
+        let (caller, is_admin) = (access.caller, access.is_admin());
         access
             .run(async {
                 let mut raw_components: Vec<String> = normalize_list(params.components);
@@ -834,46 +924,47 @@ impl Hub {
                 }
 
                 let conn = self.db.connect().map_err(internal)?;
+                let mut connected_details = Vec::new();
+                for dep_slug in normalize_list(params.connected_mcps) {
+                    let dep = load_app(&conn, &dep_slug).await.map_err(internal)?
+                        .filter(|a| a.status == "live" && matches!(a.kind.as_str(), "mcp" | "external-mcp")
+                            && !a.mcp_resource.is_empty() && a.visible_to(caller, is_admin))
+                        .ok_or_else(|| refused("Selected MCP is unavailable."))?;
+                    connected_details.push((dep.name, dep.slug, dep.mcp_resource));
+                }
+
                 let mut registered_draft = false;
                 if params.register_draft {
                     let exists = load_app(&conn, &slug).await.map_err(internal)?.is_some();
                     if !exists {
                         let now = Utc::now().to_rfc3339();
-                        let default_roles = if ordered.iter().any(|c| c == "mcp") {
-                            r#"["viewer","editor","admin"]"#
-                        } else {
-                            r#"["viewer","editor"]"#
-                        };
+                        let default_roles = r#"["viewer","editor","admin"]"#;
                         let tags_json = serde_json::to_string(&ordered).map_err(internal)?;
-                        conn.execute(
-                            "INSERT INTO apps (
-                                slug, name, tagline, kind, visibility, status, url, health_url,
-                                mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub,
-                                created_at, updated_at
-                             ) VALUES (?1, ?2, ?3, ?4, 'private', 'draft', '', '', '', '', '', ?5, ?6, ?7, ?8, ?8)",
-                            (
-                                slug.as_str(),
-                                name,
-                                params.description.trim(),
-                                primary_kind.as_str(),
-                                default_roles,
-                                tags_json.as_str(),
-                                caller.sub.as_str(),
-                                now.as_str(),
-                            ),
-                        )
-                        .await
-                        .map_err(internal)?;
+                        db::transaction(&conn, internal, || async {
+                            require_active_member(&conn, &caller.iss, &caller.sub).await?;
+                            conn.execute(
+                                "INSERT INTO apps (
+                                    slug, name, tagline, kind, visibility, status, url, health_url,
+                                    mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub,
+                                    created_at, updated_at, owner_iss
+                                 ) VALUES (?1, ?2, ?3, ?4, 'private', 'draft', '', '', '', '', '', ?5, ?6, ?7, ?8, ?8, ?9)",
+                                (
+                                    slug.as_str(),
+                                    name,
+                                    params.description.trim(),
+                                    primary_kind.as_str(),
+                                    default_roles,
+                                    tags_json.as_str(),
+                                    caller.sub.as_str(),
+                                    now.as_str(),
+                                    caller.iss.as_str(),
+                                ),
+                            )
+                            .await
+                            .map_err(internal)?;
+                            Ok(())
+                        }).await?;
                         registered_draft = true;
-                    }
-                }
-
-                let mut connected_details = Vec::new();
-                for dep_slug in normalize_list(params.connected_mcps) {
-                    if let Some(dep) = load_app(&conn, &dep_slug).await.map_err(internal)? {
-                        connected_details.push((dep.name, dep.slug, dep.mcp_resource));
-                    } else {
-                        connected_details.push((dep_slug.clone(), dep_slug, String::new()));
                     }
                 }
 
@@ -897,7 +988,7 @@ impl Hub {
     }
 
     #[tool(
-        description = "Mark an inactive app as active by refreshing its last_used_at timestamp. Allowed for the app owner or Hub admins."
+        description = "Mark an inactive app as active by restarting its review period. Allowed for the app owner or Hub admins."
     )]
     async fn app_keep_active(
         &self,
@@ -910,7 +1001,7 @@ impl Hub {
             .with_target(&params.slug);
         access.require(Role::Editor, "confirm active apps")?;
         let is_admin = access.is_admin();
-        let caller_sub = access.caller.sub.clone();
+        let caller = access.caller;
         access
             .run(async {
                 let conn = self.db.connect().map_err(internal)?;
@@ -918,22 +1009,26 @@ impl Hub {
                     .await
                     .map_err(internal)?
                     .ok_or_else(|| refused(format!("App '{}' not found.", params.slug)))?;
-                if !is_admin && existing.owner_sub != caller_sub {
+                if !is_admin && !existing.owned_by(caller) {
                     return Err(refused(
                         "Only a Hub admin or the app owner can mark this app active.",
                     ));
                 }
                 let now = Utc::now().to_rfc3339();
                 conn.execute(
-                    "UPDATE apps SET last_used_at = ?1, updated_at = ?1 WHERE slug = ?2",
+                    "UPDATE apps SET review_since = ?1, updated_at = ?1 WHERE slug = ?2",
                     (now.as_str(), params.slug.as_str()),
                 )
                 .await
                 .map_err(internal)?;
-                let updated = load_app(&conn, &params.slug)
+                let mut updated = load_app(&conn, &params.slug)
                     .await
                     .map_err(internal)?
                     .ok_or_else(|| internal(anyhow::anyhow!("app disappeared after update")))?;
+                updated.my_role = effective_role(&conn, &caller.iss, &caller.sub, &updated.slug)
+                    .await
+                    .map_err(internal)?;
+                updated.has_access = updated.my_role.is_some();
                 Ok(Json(updated))
             })
             .await
@@ -961,6 +1056,9 @@ impl Hub {
                 };
                 if app.visibility != "public" && !is_admin {
                     return Err(refused(format!("App '{}' is not public.", params.app_slug)));
+                }
+                if app.owner_admin(&caller.iss, &caller.sub) {
+                    return Err(refused("The app owner already has admin access."));
                 }
                 let requested_role = params.requested_role.trim().to_string();
                 if requested_role.is_empty() {
@@ -1051,46 +1149,31 @@ impl Hub {
         access
             .run(async {
                 let conn = self.db.connect().map_err(internal)?;
+                let filter = params.status.as_deref().unwrap_or_default().trim();
                 let mut rows = conn
                     .query(
                         "SELECT r.id, r.iss, r.sub, r.requester_label, r.app_slug, r.requested_role, r.reason, \
-                         r.status, r.resolved_by, r.resolved_at, r.resolution_note, r.created_at, \
-                         COALESCE(a.owner_sub, '') \
-                         FROM access_requests r \
-                         LEFT JOIN apps a ON a.slug = r.app_slug \
-                         ORDER BY r.created_at DESC LIMIT 200",
-                        (),
+                         r.status, r.resolved_by, r.resolved_at, r.resolution_note, r.created_at \
+                         FROM access_requests r LEFT JOIN apps a ON a.slug = r.app_slug \
+                         WHERE (?1 OR (r.iss = ?2 AND r.sub = ?3) OR (a.owner_iss = ?2 AND a.owner_sub = ?3)) \
+                           AND (?4 = '' OR r.status = ?4) \
+                         ORDER BY (r.status = 'pending') DESC, r.created_at DESC LIMIT 200",
+                        (i64::from(is_admin), caller.iss.as_str(), caller.sub.as_str(), filter),
                     )
                     .await
                     .map_err(internal)?;
 
-                let status_filter = params.status.as_deref().map(str::trim);
                 let mut requests = Vec::new();
                 while let Some(row) = rows.next().await.map_err(internal)? {
-                    let iss: String = row.get(1).map_err(internal)?;
-                    let sub: String = row.get(2).map_err(internal)?;
-                    let status: String = row.get(7).map_err(internal)?;
-                    let owner_sub: String = row.get(12).map_err(internal)?;
-                    let is_self = iss == caller.iss && sub == caller.sub;
-                    let is_owner = !owner_sub.is_empty() && owner_sub == caller.sub;
-                    if !is_admin && !is_self && !is_owner {
-                        continue;
-                    }
-                    if let Some(sf) = status_filter
-                        && !sf.is_empty()
-                        && status != sf
-                    {
-                        continue;
-                    }
                     requests.push(AccessRequest {
                         id: row.get(0).map_err(internal)?,
-                        iss,
-                        sub,
+                        iss: row.get(1).map_err(internal)?,
+                        sub: row.get(2).map_err(internal)?,
                         requester_label: row.get(3).map_err(internal)?,
                         app_slug: row.get(4).map_err(internal)?,
                         requested_role: row.get(5).map_err(internal)?,
                         reason: row.get(6).map_err(internal)?,
-                        status,
+                        status: row.get(7).map_err(internal)?,
                         resolved_by: row.get(8).map_err(internal)?,
                         resolved_at: row.get(9).map_err(internal)?,
                         resolution_note: row.get(10).map_err(internal)?,
@@ -1129,9 +1212,8 @@ impl Hub {
                 let mut rows = conn
                     .query(
                         "SELECT r.id, r.iss, r.sub, r.requester_label, r.app_slug, r.requested_role, r.reason, \
-                         r.status, r.created_at, COALESCE(a.owner_sub, '') \
+                         r.status, r.created_at \
                          FROM access_requests r \
-                         LEFT JOIN apps a ON a.slug = r.app_slug \
                          WHERE r.id = ?1",
                         [params.request_id.as_str()],
                     )
@@ -1152,17 +1234,7 @@ impl Hub {
                 let reason: String = row.get(6).map_err(internal)?;
                 let current_status: String = row.get(7).map_err(internal)?;
                 let created_at: String = row.get(8).map_err(internal)?;
-                let owner_sub: String = row.get(9).map_err(internal)?;
                 drop(rows);
-
-                authorize_access_request_resolution(
-                    is_admin,
-                    &owner_sub,
-                    &caller.iss,
-                    &caller.sub,
-                    &iss,
-                    &sub,
-                )?;
 
                 if current_status != "pending" {
                     return Err(refused(format!(
@@ -1179,9 +1251,17 @@ impl Hub {
                 let note = params.note.trim().to_string();
 
                 db::transaction(&conn, internal, || async {
-                    conn.execute(
+                    let app = load_app(&conn, &app_slug).await.map_err(internal)?
+                        .ok_or_else(|| refused("App not found."))?;
+                    authorize_access_request_resolution(
+                        is_admin, &app.owner_iss, &app.owner_sub, &caller.iss, &caller.sub, &iss, &sub,
+                    )?;
+                    if new_status == "approved" && app.owner_admin(&iss, &sub) {
+                        return Err(refused("The app owner already has admin access."));
+                    }
+                    let changed = conn.execute(
                         "UPDATE access_requests SET status = ?1, resolved_by = ?2, resolved_at = ?3, resolution_note = ?4 \
-                         WHERE id = ?5",
+                         WHERE id = ?5 AND status = 'pending'",
                         (
                             new_status,
                             caller.sub.as_str(),
@@ -1192,6 +1272,10 @@ impl Hub {
                     )
                     .await
                     .map_err(internal)?;
+
+                    if changed != 1 {
+                        return Err(refused("Access request is no longer pending."));
+                    }
 
                     if new_status == "approved" {
                         conn.execute(
@@ -1577,6 +1661,7 @@ impl Hub {
                 let label = params.label.trim().to_string();
 
                 db::transaction(&conn, internal, || async {
+                    reject_owner_grant(&conn, &app.slug, &iss, &sub).await?;
                     conn.execute(
                         "INSERT INTO grants (iss, sub, app_slug, role, effect, label, expires_at, created_at, created_by) \
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
@@ -1689,7 +1774,27 @@ impl Hub {
         access
             .run(async {
                 let conn = self.db.connect().map_err(internal)?;
-                let members = members::list_members(&conn).await.map_err(internal)?;
+                let mut suspended = BTreeSet::new();
+                let mut rows = conn
+                    .query("SELECT iss, sub FROM members WHERE suspended = 1", ())
+                    .await
+                    .map_err(internal)?;
+                while let Some(row) = rows.next().await.map_err(internal)? {
+                    suspended.insert((
+                        row.get::<String>(0).map_err(internal)?,
+                        row.get::<String>(1).map_err(internal)?,
+                    ));
+                }
+                drop(rows);
+                let members = members::list_members(&conn)
+                    .await
+                    .map_err(internal)?
+                    .into_iter()
+                    .map(|member| HubMember {
+                        suspended: suspended.contains(&(member.iss.clone(), member.sub.clone())),
+                        member,
+                    })
+                    .collect();
                 let invites = members::list_open_invites(&conn).await.map_err(internal)?;
                 Ok(Json(MembersResult { members, invites }))
             })
@@ -1876,7 +1981,55 @@ impl Hub {
     }
 
     #[tool(
-        description = "Revoke a Hub member (and their bundles/grants). Last admin is protected. Admin only."
+        description = "Suspend or restore a member's Hub access and new app role claims. Keeps their apps and grants intact. Hub admins only."
+    )]
+    async fn member_suspend(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(params): Parameters<MemberSuspensionParams>,
+    ) -> Result<Json<OkResult>, ErrorData> {
+        let access = self
+            .access(&parts, "member_suspend", AccessKind::Admin)
+            .await?
+            .with_target(&params.sub);
+        access.require(Role::Admin, "suspend or restore members")?;
+        let caller = access.caller;
+        access
+            .run(async {
+                let iss = params
+                    .iss
+                    .as_deref()
+                    .unwrap_or(&caller.iss)
+                    .trim_end_matches('/');
+                let sub = params.sub.trim();
+                if iss == caller.iss && sub == caller.sub {
+                    return Err(refused("You cannot suspend your own account."));
+                }
+                let conn = self.db.connect().map_err(internal)?;
+                db::transaction(&conn, internal, || async {
+                    require_active_member(&conn, &caller.iss, &caller.sub).await?;
+                    let changed = conn
+                        .execute(
+                            "UPDATE members SET suspended=?1 WHERE iss=?2 AND sub=?3",
+                            (i64::from(params.suspended), iss, sub),
+                        )
+                        .await
+                        .map_err(internal)?;
+                    if changed != 1 {
+                        return Err(refused("Member not found."));
+                    }
+                    members::audit(&conn, &caller.sub, "member_suspend", json!({
+                    "actor_iss": caller.iss, "iss": iss, "sub": sub, "suspended": params.suspended
+                })).await.map_err(internal)?;
+                    Ok(Json(OkResult { ok: true }))
+                })
+                .await
+            })
+            .await
+    }
+
+    #[tool(
+        description = "Revoke a Hub member and clear their bundles and grants. Transfer their apps first. The last active admin is protected. Admin only."
     )]
     async fn member_revoke(
         &self,
@@ -1899,10 +2052,38 @@ impl Hub {
                     .to_string();
                 let conn = self.db.connect().map_err(internal)?;
                 let update = db::transaction(&conn, internal, || async {
+                    require_active_member(&conn, &caller.iss, &caller.sub).await?;
+                    let mut owners = conn.query(
+                        "SELECT slug FROM apps WHERE owner_iss = ?1 AND owner_sub = ?2 ORDER BY slug",
+                        (iss.as_str(), params.sub.as_str()),
+                    ).await.map_err(internal)?;
+                    let mut slugs = Vec::new();
+                    while let Some(row) = owners.next().await.map_err(internal)? {
+                        slugs.push(row.get::<String>(0).map_err(internal)?);
+                    }
+                    drop(owners);
+                    if !slugs.is_empty() {
+                        return Err(refused(format!("Transfer ownership first: {}. For immediate suspension use member_suspend.", slugs.join(", "))));
+                    }
+                    if caller.iss == iss && caller.sub == params.sub {
+                        let mut others = conn.query(
+                            "SELECT sub,iss FROM members WHERE role='admin' AND suspended=0 AND NOT (iss=?1 AND sub=?2) LIMIT 1",
+                            (iss.as_str(), params.sub.as_str()),
+                        ).await.map_err(internal)?;
+                        let Some(other) = others.next().await.map_err(internal)? else {
+                            return Ok(MemberUpdate::LastAdmin);
+                        };
+                        drop(others);
+                        require_active_member(&conn, &other.get::<String>(1).map_err(internal)?, &other.get::<String>(0).map_err(internal)?).await?;
+                    }
                     let res = members::revoke_member(&conn, &iss, &params.sub, &caller.sub)
                         .await
                         .map_err(internal)?;
                     if res == MemberUpdate::Updated {
+                        conn.execute(
+                            "UPDATE access_requests SET status = 'denied', resolved_by = ?3, resolved_at = ?4, resolution_note = 'Membership revoked' WHERE iss = ?1 AND sub = ?2 AND status = 'pending'",
+                            (iss.as_str(), params.sub.as_str(), caller.sub.as_str(), Utc::now().to_rfc3339()),
+                        ).await.map_err(internal)?;
                         conn.execute(
                             "DELETE FROM user_bundles WHERE iss = ?1 AND sub = ?2",
                             (iss.as_str(), params.sub.as_str()),
@@ -1963,13 +2144,77 @@ impl Hub {
     ) -> Result<Access<'a>, ErrorData> {
         let caller = auth::caller(parts)?;
         let conn = self.db.connect().map_err(internal)?;
-        let role = members::role(&conn, caller).await.map_err(internal)?;
         let mut call = ToolCall::new(SERVICE_NAME, tool_name, access_kind, caller, parts);
+        let role = match membership(&conn, &caller.iss, &caller.sub)
+            .await
+            .map_err(internal)?
+        {
+            Some((_, true)) => return Err(call.deny("Hub membership suspended.")),
+            Some((role, false)) => Some(role),
+            None => None,
+        };
         if let Some(r) = role {
             call = call.with_actor_role(r.as_str());
         }
         Ok(Access { caller, role, call })
     }
+}
+
+async fn membership(conn: &Connection, iss: &str, sub: &str) -> Result<Option<(Role, bool)>> {
+    let mut rows = conn
+        .query(
+            "SELECT role, suspended FROM members WHERE iss=?1 AND sub=?2",
+            (iss, sub),
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let suspended = row.get::<i64>(1)? != 0;
+    Ok(Role::parse(&row.get::<String>(0)?).map(|role| (role, suspended)))
+}
+
+async fn reject_owner_grant(
+    conn: &Connection,
+    slug: &str,
+    iss: &str,
+    sub: &str,
+) -> Result<(), ErrorData> {
+    if load_app(conn, slug)
+        .await
+        .map_err(internal)?
+        .is_some_and(|app| app.owner_admin(iss, sub))
+    {
+        return Err(refused(
+            "Owners have admin access. Transfer ownership first or suspend the member.",
+        ));
+    }
+    Ok(())
+}
+
+async fn check_resource(conn: &Connection, slug: &str, resource: &str) -> Result<(), ErrorData> {
+    if !resource.is_empty() && conn.query(
+        "SELECT 1 FROM apps WHERE kind='mcp' AND status='live' AND mcp_resource=?1 AND slug<>?2 LIMIT 1",
+        (resource, slug),
+    ).await.map_err(internal)?.next().await.map_err(internal)?.is_some() {
+        return Err(refused("Another live app already uses this MCP resource."));
+    }
+    Ok(())
+}
+
+// Touch the target row inside the ownership transaction to conflict with concurrent removal.
+async fn require_active_member(conn: &Connection, iss: &str, sub: &str) -> Result<(), ErrorData> {
+    let changed = conn
+        .execute(
+            "UPDATE members SET suspended = 0 WHERE iss=?1 AND sub=?2 AND suspended=0",
+            (iss, sub),
+        )
+        .await
+        .map_err(internal)?;
+    if changed != 1 || iss.is_empty() || sub.is_empty() {
+        return Err(refused("Choose an active Hub member as owner."));
+    }
+    Ok(())
 }
 
 /// Resolves effective role for `(iss, sub)` on a target MCP resource URL (called by `mstack-auth`).
@@ -1982,7 +2227,7 @@ pub async fn effective_role_for_resource(
     let trimmed = resource.trim().trim_end_matches('/');
     let mut rows = conn
         .query(
-            "SELECT slug FROM apps WHERE mcp_resource = ?1 AND status != 'deprecated' LIMIT 1",
+            "SELECT slug FROM apps WHERE mcp_resource = ?1 AND mcp_resource != '' AND kind = 'mcp' AND status = 'live' LIMIT 2",
             [trimmed],
         )
         .await?;
@@ -1990,6 +2235,9 @@ pub async fn effective_role_for_resource(
         return Ok((None, None));
     };
     let app_slug: String = row.get(0)?;
+    if rows.next().await?.is_some() {
+        anyhow::bail!("Ambiguous MCP resource");
+    }
     drop(rows);
     let role = effective_role(conn, iss, sub, &app_slug).await?;
     Ok((Some(app_slug), role))
@@ -2012,7 +2260,7 @@ pub async fn list_live_mcp_resources(conn: &Connection) -> Result<Vec<String>> {
     let mut rows = conn
         .query(
             "SELECT DISTINCT mcp_resource FROM apps \
-             WHERE kind = 'mcp' AND mcp_resource != '' AND status != 'deprecated' \
+             WHERE kind = 'mcp' AND mcp_resource != '' AND status = 'live' \
              ORDER BY mcp_resource",
             (),
         )
@@ -2027,70 +2275,42 @@ pub async fn list_live_mcp_resources(conn: &Connection) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Computes the caller's effective role for a single app:
-/// 1. Non-expired explicit `grants` override (`deny` -> None, `allow` -> Some(role))
-/// 2. Highest-precedence role from `user_bundles` -> `bundle_apps` (using `apps.roles_json` order)
+/// Keep the catalog, individual app details and OAuth role lookup on the same rules.
 pub async fn effective_role(
     conn: &Connection,
     iss: &str,
     sub: &str,
     app_slug: &str,
 ) -> Result<Option<String>> {
-    let iss = iss.trim_end_matches('/');
-    let now = Utc::now().to_rfc3339();
-
-    let mut g_rows = conn
-        .query(
-            "SELECT role, effect, expires_at FROM grants WHERE iss = ?1 AND sub = ?2 AND app_slug = ?3",
-            (iss, sub, app_slug),
-        )
-        .await?;
-    if let Some(row) = g_rows.next().await? {
-        let role: String = row.get(0)?;
-        let effect: String = row.get(1)?;
-        let expires_at: Option<String> = row.get(2)?;
-        drop(g_rows);
-        let expired = expires_at.as_deref().is_some_and(|e| e <= now.as_str());
-        if !expired {
-            if effect == "deny" {
-                return Ok(None);
-            }
-            return Ok((!role.is_empty()).then_some(role));
-        }
-    } else {
-        drop(g_rows);
-    }
-
-    let app_roles = load_app(conn, app_slug)
+    let Some(app) = load_app(conn, app_slug).await? else {
+        return Ok(None);
+    };
+    Ok(effective_roles_for_user(conn, &[app], iss, sub)
         .await?
-        .map(|a| a.roles)
-        .unwrap_or_default();
-
-    let mut b_rows = conn
-        .query(
-            "SELECT ba.role FROM user_bundles ub \
-             JOIN bundle_apps ba ON ba.bundle_slug = ub.bundle_slug \
-             WHERE ub.iss = ?1 AND ub.sub = ?2 AND ba.app_slug = ?3",
-            (iss, sub, app_slug),
-        )
-        .await?;
-    let mut candidates = Vec::new();
-    while let Some(row) = b_rows.next().await? {
-        candidates.push(row.get::<String>(0)?);
-    }
-    Ok(pick_highest_role(&candidates, &app_roles))
+        .remove(app_slug))
 }
 
 async fn effective_roles_for_user(
     conn: &Connection,
+    apps: &[AppRecord],
     iss: &str,
     sub: &str,
 ) -> Result<HashMap<String, String>> {
     let iss = iss.trim_end_matches('/');
     let now = Utc::now().to_rfc3339();
-    let apps = load_all_apps(conn).await?;
-    let roles_by_app: HashMap<String, Vec<String>> =
-        apps.into_iter().map(|a| (a.slug, a.roles)).collect();
+    let membership = membership(conn, iss, sub).await?;
+    if matches!(membership, Some((_, true))) {
+        return Ok(HashMap::new());
+    }
+    let filter = if let [app] = apps {
+        app.slug.as_str()
+    } else {
+        ""
+    };
+    let roles_by_app: HashMap<_, _> = apps
+        .iter()
+        .map(|a| (a.slug.as_str(), a.roles.as_slice()))
+        .collect();
 
     // Start from bundle grants.
     let mut bundle_candidates: HashMap<String, Vec<String>> = HashMap::new();
@@ -2098,8 +2318,8 @@ async fn effective_roles_for_user(
         .query(
             "SELECT ba.app_slug, ba.role FROM user_bundles ub \
              JOIN bundle_apps ba ON ba.bundle_slug = ub.bundle_slug \
-             WHERE ub.iss = ?1 AND ub.sub = ?2",
-            (iss, sub),
+             WHERE ub.iss = ?1 AND ub.sub = ?2 AND (?3='' OR ba.app_slug=?3)",
+            (iss, sub, filter),
         )
         .await?;
     while let Some(row) = b_rows.next().await? {
@@ -2111,17 +2331,18 @@ async fn effective_roles_for_user(
 
     let mut resolved = HashMap::new();
     for (slug, candidates) in bundle_candidates {
-        let order = roles_by_app.get(&slug).map(Vec::as_slice).unwrap_or(&[]);
+        let order = roles_by_app.get(slug.as_str()).copied().unwrap_or(&[]);
         if let Some(best) = pick_highest_role(&candidates, order) {
             resolved.insert(slug, best);
         }
     }
 
-    // Apply non-expired explicit grants on top.
+    // Existing security denials remain in force until reviewed. New owner overrides are refused.
+    let mut denied = BTreeSet::new();
     let mut g_rows = conn
         .query(
-            "SELECT app_slug, role, effect, expires_at FROM grants WHERE iss = ?1 AND sub = ?2",
-            (iss, sub),
+            "SELECT app_slug, role, effect, expires_at FROM grants WHERE iss = ?1 AND sub = ?2 AND (?3='' OR app_slug=?3)",
+            (iss, sub, filter),
         )
         .await?;
     while let Some(row) = g_rows.next().await? {
@@ -2134,11 +2355,21 @@ async fn effective_roles_for_user(
         }
         if effect == "deny" {
             resolved.remove(&slug);
+            denied.insert(slug);
         } else if !role.is_empty() {
             resolved.insert(slug, role);
         }
     }
 
+    // Ownership is tied to an active member, never to an email, a seed or a loose subject.
+    if membership.is_some() {
+        for app in apps
+            .iter()
+            .filter(|app| app.owner_admin(iss, sub) && !denied.contains(&app.slug))
+        {
+            resolved.insert(app.slug.clone(), "admin".into());
+        }
+    }
     Ok(resolved)
 }
 
@@ -2164,7 +2395,7 @@ async fn load_all_apps(conn: &Connection) -> Result<Vec<AppRecord>> {
         .query(
             "SELECT slug, name, tagline, kind, visibility, status, url, health_url, \
              mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub, \
-             health_status, health_checked_at, usage_count, last_used_at, created_at, updated_at \
+             health_status, health_checked_at, usage_count, last_used_at, created_at, updated_at, owner_iss, review_since \
              FROM apps ORDER BY visibility DESC, name ASC",
             (),
         )
@@ -2181,7 +2412,7 @@ async fn load_app(conn: &Connection, slug: &str) -> Result<Option<AppRecord>> {
         .query(
             "SELECT slug, name, tagline, kind, visibility, status, url, health_url, \
              mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub, \
-             health_status, health_checked_at, usage_count, last_used_at, created_at, updated_at \
+             health_status, health_checked_at, usage_count, last_used_at, created_at, updated_at, owner_iss, review_since \
              FROM apps WHERE slug = ?1",
             [slug],
         )
@@ -2216,6 +2447,8 @@ fn row_to_app(row: &turso::Row) -> Result<AppRecord> {
         last_used_at: row.get(17)?,
         created_at: row.get(18)?,
         updated_at: row.get(19)?,
+        owner_iss: row.get(20)?,
+        review_since: row.get(21)?,
         my_role: None,
         has_access: false,
     })
@@ -2285,6 +2518,9 @@ async fn list_user_bundles(conn: &Connection, iss: &str, sub: &str) -> Result<Ve
 }
 
 fn build_install_commands(app: &AppRecord) -> Option<InstallCommands> {
+    if app.status != "live" {
+        return None;
+    }
     let mcp_url = if !app.mcp_resource.is_empty() {
         app.mcp_resource.clone()
     } else if app.kind == "external-mcp" && !app.url.is_empty() {
@@ -2351,7 +2587,7 @@ fn build_starter_prompt(
 
     out.push_str(
         "Before writing code, confirm access defaults with the owner:\n\
-         - Should access start restricted to the owner (with an `admin` role) until ready for the org?\n\
+         - The creator is the app admin. Which other members should receive access?\n\
          - Which roles should the app expose (e.g. `viewer`, `editor`, `admin`) and are any routes public or restricted at the network layer (company IP / VPN)?\n\n\
          Requirements:\n",
     );
@@ -2385,13 +2621,14 @@ fn build_starter_prompt(
     }
 
     out.push_str(&format!(
-        "{step}. **Register in AI Hub:** Once deployed, update the private draft `{slug}` in AI Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource` (if MCP), `roles`, and `usage_md` (including example prompts & auth/access notes for reviewers), then ask a Hub admin to publish it to the organization."
+        "{step}. **Register in AI Hub:** Once deployed, update the private draft `{slug}` in AI Hub ({hub_url}/mcp) via `app_upsert` with `url`, `health_url`, `mcp_resource` (if MCP), `roles`, and `usage_md` (including example prompts & auth/access notes for reviewers), then ask a Hub admin to verify the MCP URL and activate it privately or publish it to the organization."
     ));
     out
 }
 
 fn authorize_access_request_resolution(
     is_admin: bool,
+    owner_iss: &str,
     owner_sub: &str,
     caller_iss: &str,
     caller_sub: &str,
@@ -2401,7 +2638,7 @@ fn authorize_access_request_resolution(
     if is_admin {
         return Ok(());
     }
-    if owner_sub.is_empty() || owner_sub != caller_sub {
+    if owner_iss != caller_iss || owner_sub.is_empty() || owner_sub != caller_sub {
         return Err(refused(
             "Only a Hub admin or the app owner can resolve this access request.",
         ));
@@ -2460,11 +2697,14 @@ fn normalize_list(items: Vec<String>) -> Vec<String> {
 }
 
 #[cfg(test)]
+mod ownership_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::MIGRATIONS;
 
-    async fn test_db() -> (Db, PathBuf) {
+    pub(super) async fn test_db() -> (Db, PathBuf) {
         let dir = std::env::temp_dir().join(format!("mstack-hub-test-{}", Uuid::new_v4()));
         let db = Db::open(dir.join("hub.db").to_str().unwrap())
             .await
@@ -2609,6 +2849,8 @@ mod tests {
             roles: vec!["viewer".into(), "editor".into()],
             tags: vec![],
             owner_sub: "admin".into(),
+            owner_iss: "issuer".into(),
+            review_since: None,
             health_status: "up".into(),
             health_checked_at: None,
             usage_count: 0,
@@ -2651,27 +2893,147 @@ mod tests {
         assert!(prompt.contains("ui.shadcn.com/docs/directory"));
     }
 
+    #[tokio::test]
+    async fn legacy_apps_do_not_infer_an_issuer_from_a_matching_subject() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("legacy-{}", Uuid::new_v4()));
+        let db = Db::open(&dir.join("hub.db").to_string_lossy()).await?;
+        db.migrate(&MIGRATIONS[..4]).await?;
+        let conn = db.connect()?;
+        members::upsert_member(&conn, "issuer", "owner", Role::Editor, "", "test").await?;
+        conn.execute(
+            "INSERT INTO apps (slug,name,kind,visibility,status,owner_sub,created_at,updated_at)
+            VALUES ('old','Old','mcp','private','live','owner','created','updated')",
+            (),
+        )
+        .await?;
+        conn.execute(
+            "INSERT INTO access_requests (id,iss,sub,app_slug,requested_role,status,created_at)
+            VALUES ('stale','issuer','revoked','old','viewer','pending','created')",
+            (),
+        )
+        .await?;
+        db.migrate(MIGRATIONS).await?;
+        let app = load_app(&conn, "old").await?.unwrap();
+        assert_eq!(app.review_since.as_deref(), Some("updated"));
+        assert!(app.owner_iss.is_empty());
+        let mut rows = conn
+            .query("SELECT status FROM access_requests WHERE id = 'stale'", ())
+            .await?;
+        assert_eq!(rows.next().await?.unwrap().get::<String>(0)?, "denied");
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn concurrent_decisions_have_one_winner_and_one_consistent_grant() -> Result<()> {
+        let (db, dir) = test_db().await;
+        let conn = db.connect()?;
+        let hub = Hub {
+            db,
+            data_dir: dir.clone(),
+            base_url: "local".into(),
+            internal_secret: String::new(),
+            skills: None,
+        };
+        members::upsert_member(&conn, "issuer", "admin", Role::Admin, "", "test").await?;
+        members::upsert_member(&conn, "issuer", "user", Role::Editor, "", "test").await?;
+        conn.execute(
+            "INSERT INTO apps (slug,name,kind,visibility,status,created_at,updated_at)
+            VALUES ('app','Demo','mcp','public','live','now','now')",
+            (),
+        )
+        .await?;
+        conn.execute(
+            "INSERT INTO access_requests (id,iss,sub,app_slug,requested_role,status,created_at)
+            VALUES ('req','issuer','user','app','editor','pending','now')",
+            (),
+        )
+        .await?;
+        let decide = |decision: &str| {
+            let (mut parts, _) = ::http::Request::new(()).into_parts();
+            parts.extensions.insert(Caller {
+                iss: "issuer".into(),
+                sub: "admin".into(),
+                role: None,
+                client_id: None,
+            });
+            hub.access_request_resolve(
+                Extension(parts),
+                Parameters(AccessRequestResolveParams {
+                    request_id: "req".into(),
+                    decision: decision.into(),
+                    note: String::new(),
+                    expires_in_hours: None,
+                }),
+            )
+        };
+        let (approve, deny) = tokio::join!(decide("approve"), decide("deny"));
+        assert_ne!(approve.is_ok(), deny.is_ok());
+        let mut rows = conn
+            .query("SELECT status FROM access_requests WHERE id = 'req'", ())
+            .await?;
+        let status: String = rows.next().await?.unwrap().get(0)?;
+        assert_eq!(
+            status,
+            if approve.is_ok() {
+                "approved"
+            } else {
+                "denied"
+            }
+        );
+        assert_eq!(
+            effective_role(&conn, "issuer", "user", "app")
+                .await?
+                .as_deref(),
+            approve.is_ok().then_some("editor")
+        );
+        assert!(decide("approve").await.is_err());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn owner_can_resolve_others_but_not_own_access_request() {
         let iss = "https://auth.example.com/api/auth";
         assert!(
-            authorize_access_request_resolution(true, "owner-1", iss, "admin-1", iss, "user-1")
-                .is_ok()
+            authorize_access_request_resolution(
+                false,
+                "different",
+                "owner-1",
+                iss,
+                "owner-1",
+                iss,
+                "user-1"
+            )
+            .is_err()
         );
         assert!(
-            authorize_access_request_resolution(false, "owner-1", iss, "owner-1", iss, "user-1")
-                .is_ok()
+            authorize_access_request_resolution(
+                true, iss, "owner-1", iss, "admin-1", iss, "user-1"
+            )
+            .is_ok()
         );
         assert!(
-            authorize_access_request_resolution(false, "owner-1", iss, "owner-1", iss, "owner-1")
+            authorize_access_request_resolution(
+                false, iss, "owner-1", iss, "owner-1", iss, "user-1"
+            )
+            .is_ok()
+        );
+        assert!(
+            authorize_access_request_resolution(
+                false, iss, "owner-1", iss, "owner-1", iss, "owner-1"
+            )
+            .is_err()
+        );
+        assert!(
+            authorize_access_request_resolution(
+                false, iss, "owner-1", iss, "other-2", iss, "user-1"
+            )
+            .is_err()
+        );
+        assert!(
+            authorize_access_request_resolution(false, iss, "", iss, "other-2", iss, "user-1")
                 .is_err()
-        );
-        assert!(
-            authorize_access_request_resolution(false, "owner-1", iss, "other-2", iss, "user-1")
-                .is_err()
-        );
-        assert!(
-            authorize_access_request_resolution(false, "", iss, "other-2", iss, "user-1").is_err()
         );
     }
 }

@@ -22,6 +22,8 @@ pub struct AppRecord {
     pub roles: Vec<String>,
     pub tags: Vec<String>,
     pub owner_sub: String,
+    pub owner_iss: String,
+    pub review_since: Option<String>,
     pub health_status: String,
     pub health_checked_at: Option<String>,
     pub usage_count: i64,
@@ -30,7 +32,7 @@ pub struct AppRecord {
     pub updated_at: String,
     /// Effective role of the current caller for this app (if any).
     pub my_role: Option<String>,
-    /// Whether the current caller has access (`my_role.is_some()` or owner of private app).
+    /// Whether the caller has an effective role.
     pub has_access: bool,
 }
 
@@ -47,6 +49,8 @@ pub struct AppSummary {
     pub roles: Vec<String>,
     pub tags: Vec<String>,
     pub owner_sub: String,
+    pub owner_iss: String,
+    pub review_since: Option<String>,
     pub health_status: String,
     pub health_checked_at: Option<String>,
     pub usage_count: i64,
@@ -120,6 +124,23 @@ pub struct AppUpsertParams {
     pub roles: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct TransferOwnershipParams {
+    pub slug: String,
+    /// Target member's issuer. Defaults to the caller's issuer.
+    pub iss: Option<String>,
+    /// Target member's verified subject from my_setup or members_list.
+    pub sub: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct MemberSuspensionParams {
+    pub iss: Option<String>,
+    pub sub: String,
+    /// Set to false to restore access.
+    pub suspended: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -275,6 +296,7 @@ pub struct SetupEntry {
 
 #[derive(Serialize, JsonSchema)]
 pub struct MySetupResult {
+    pub iss: String,
     pub sub: String,
     pub hub_role: Option<String>,
     pub bundles: Vec<String>,
@@ -356,8 +378,15 @@ pub struct MemberRevokeParams {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct HubMember {
+    #[serde(flatten)]
+    pub member: Member,
+    pub suspended: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct MembersResult {
-    pub members: Vec<Member>,
+    pub members: Vec<HubMember>,
     pub invites: Vec<InviteInfo>,
 }
 

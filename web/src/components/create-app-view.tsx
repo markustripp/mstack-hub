@@ -73,7 +73,7 @@ export function CreateAppView({
   const connectableMcps = useMemo(
     () =>
       apps
-        .filter((a) => Boolean(a.mcp_resource) && a.status === 'live')
+        .filter((a) => (a.kind === 'mcp' || a.kind === 'external-mcp') && Boolean(a.mcp_resource) && a.status === 'live')
         .sort((a, b) => a.name.localeCompare(b.name)),
     [apps],
   )
@@ -112,7 +112,7 @@ export function CreateAppView({
       const res = await mcpCall<CreateAppPromptResult>('create_app_prompt', {
         name: name.trim(),
         description: description.trim(),
-        components: ['mcp', 'claude-app'],
+        components: ['mcp', 'internal-app'],
         connected_mcps: connectedMcps,
         register_draft: registerDraft,
       })
@@ -266,7 +266,7 @@ export function CreateAppView({
                   <span className="space-y-0.5">
                     <span className="block font-medium">Reserve private draft in the catalog</span>
                     <span className="block text-xs text-muted-foreground">
-                      Only visible to you and Hub admins until you publish it for your team.
+                      You own the app and get admin rights. A Hub admin can activate it privately or publish it for your team.
                     </span>
                   </span>
                 </label>

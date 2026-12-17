@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     volumes:
       - mstack_hub_data:/data
+      - ${MSTACK_HUB_CONFIG_DIR:-./config}:/config:ro
     environment:
       HOST: 0.0.0.0
       PORT: "3080"
@@ -16,6 +17,7 @@ services:
       MSTACK_HUB_SECRET: ${MSTACK_HUB_SECRET:-}
       MSTACK_HUB_WEB_CLIENT_ID: ${MSTACK_HUB_WEB_CLIENT_ID:-}
       MSTACK_HUB_ORG_NAME: ${MSTACK_HUB_ORG_NAME:-mstack Hub}
+      MSTACK_HUB_CONFIG_FILE: ${MSTACK_HUB_CONFIG_FILE:-/config/hub-config.json}
       MSTACK_HUB_THEME_CSS: ${MSTACK_HUB_THEME_CSS:-}
       MSTACK_WEB_DIR: /app/web
       MSTACK_EVENT_URL: ${MSTACK_EVENT_URL:-}

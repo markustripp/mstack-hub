@@ -8,7 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import type { AccessRequest, AppSummary, Bundle, MembersResult } from '@/types/hub'
+import type { AccessRequest, AppSummary, Bundle, Member, MembersResult } from '@/types/hub'
 
 export type StaleAppItem = {
   app: AppSummary
@@ -19,12 +19,14 @@ export function AccessView({
   loading,
   isAdmin,
   currentSub,
+  currentIss,
   ownedSlugs,
   requests,
   staleApps,
   staleDays,
   bundles,
   members,
+  onSuspend,
   onResolveRequest,
   onKeepAppActive,
   onArchiveApp,
@@ -34,12 +36,14 @@ export function AccessView({
   loading: boolean
   isAdmin: boolean
   currentSub: string
+  currentIss: string
   ownedSlugs: Set<string>
   requests: AccessRequest[]
   staleApps: StaleAppItem[]
   staleDays: number
   bundles: Bundle[]
   members: MembersResult | null
+  onSuspend: (member: Member) => Promise<void>
   onResolveRequest: (req: AccessRequest, decision: 'approve' | 'deny') => Promise<void>
   onKeepAppActive: (app: AppSummary) => Promise<void>
   onArchiveApp: (app: AppSummary) => Promise<void>
@@ -59,7 +63,7 @@ export function AccessView({
   const actionablePending = requests.filter(
     (r) =>
       r.status === 'pending' &&
-      (isAdmin || (ownedSlugs.has(r.app_slug) && r.sub !== currentSub)),
+      (isAdmin || (ownedSlugs.has(r.app_slug) && (r.iss !== currentIss || r.sub !== currentSub))),
   )
   const otherRequests = requests.filter((r) => !actionablePending.some((p) => p.id === r.id))
 
@@ -153,8 +157,7 @@ export function AccessView({
                   Inactive apps ({staleDays}+ days)
                 </CardTitle>
                 <CardDescription>
-                  Review inactive apps: mark them active if still needed, or archive them to keep
-                  the catalog clean (backups remain intact).
+                  Keep an app active to restart the review period. Only Hub admins can archive apps.
                 </CardDescription>
               </div>
               <Badge variant="secondary">{staleApps.length} inactive</Badge>
@@ -181,7 +184,7 @@ export function AccessView({
                     </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    No recorded sign-ins for {inactiveDays} days.
+                    No successful role lookups in the last {inactiveDays} days.
                   </p>
                 </div>
 
@@ -195,15 +198,17 @@ export function AccessView({
                     <Check className="size-3.5" />
                     Keep active
                   </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    onClick={() => void onArchiveApp(app)}
-                  >
-                    <Archive className="size-3.5" />
-                    Archive
-                  </Button>
+                  {isAdmin && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      onClick={() => void onArchiveApp(app)}
+                    >
+                      <Archive className="size-3.5" />
+                      Archive
+                    </Button>
+                  )}
                 </div>
               </div>
             ))}
@@ -331,9 +336,21 @@ export function AccessView({
                 >
                   <div>
                     <p className="text-sm font-medium">{m.label || m.sub}</p>
-                    <p className="font-mono text-[11px] text-muted-foreground">{m.sub}</p>
+                    <p className="font-mono text-[11px] text-muted-foreground break-all">{m.sub} · {m.iss}</p>
                   </div>
-                  <Badge variant={m.role === 'admin' ? 'default' : 'secondary'}>{m.role}</Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={m.suspended ? 'destructive' : 'secondary'}>{m.suspended ? 'Suspended' : m.role}</Badge>
+                    {(currentSub !== m.sub || currentIss !== m.iss) && (
+                      <Button type="button" variant="outline" size="sm" onClick={() => {
+                        const action = m.suspended ? 'Restore' : 'Suspend'
+                        if (window.confirm(`${action} Hub access for ${m.sub} (${m.iss})? App ownership stays unchanged.`)) {
+                          void onSuspend(m)
+                        }
+                      }}>
+                        {m.suspended ? 'Restore access' : 'Suspend'}
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

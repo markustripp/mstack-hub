@@ -20,6 +20,8 @@ export type AppSummary = {
   roles: string[];
   tags: string[];
   owner_sub: string;
+  owner_iss: string;
+  review_since?: string | null;
   health_status: "up" | "down" | "unknown" | string;
   health_checked_at: string | null;
   usage_count?: number;
@@ -79,6 +81,7 @@ export type SetupEntry = {
 };
 
 export type MySetupResult = {
+  iss: string;
   sub: string;
   hub_role: "editor" | "admin" | null;
   bundles: string[];
@@ -87,6 +90,7 @@ export type MySetupResult = {
 };
 
 export type Member = {
+  suspended?: boolean;
   iss: string;
   sub: string;
   role: "editor" | "admin";
