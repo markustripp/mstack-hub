@@ -23,4 +23,4 @@ Every team member can draft new apps privately and request company-wide publicat
    - Tip: Document in `usage_md` both 3-5 concrete example prompts **and** the app's auth model (which actions require a Hub role vs. any signed-in user vs. network restriction).
    - Internal MCP services (`kind: "mcp"`) with a non-empty `mcp_resource` are automatically synced to `mstack-auth` via `/internal/resources`.
 4. **Publish to the organization:**
-   A Hub admin verifies the MCP endpoint and roles. Use `app_publish` with `status` set to `live` and `visibility` set to `private` for the owner, or `public` for the organization. Add team access through `bundle_upsert`.
+   A Hub admin verifies the MCP endpoint, the optional HTTPS health URL and the roles. Use `app_publish` with `status` set to `live` and `visibility` set to `private` for the owner, or `public` for the organization. Add team access through `bundle_upsert`.

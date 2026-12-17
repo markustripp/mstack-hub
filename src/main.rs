@@ -144,7 +144,7 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
         db.spawn_backup_worker(backup_cfg);
     }
 
-    spawn_health_checker(db.clone(), http.clone());
+    spawn_health_checker(db.clone())?;
 
     let mode = match env("MSTACK_SESSION_MODE", "stateless").as_str() {
         "stateful" => SessionMode::Stateful,

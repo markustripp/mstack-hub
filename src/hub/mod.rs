@@ -508,7 +508,7 @@ impl Hub {
                         }
                         // A self-declared URL must never mint an admin token for another service.
                         if status == "live" && !current.as_ref().is_some_and(|app|
-                            app.status == "live" && app.mcp_resource == mcp_resource && app.kind == params.kind) {
+                            app.status == "live" && app.mcp_resource == mcp_resource && app.health_url == health_url && app.kind == params.kind) {
                             return Err(refused("Save as a draft. A Hub admin must activate the resource."));
                         }
                     }
@@ -529,6 +529,8 @@ impl Hub {
                             review_since = CASE WHEN apps.status != 'live' AND excluded.status = 'live' THEN excluded.updated_at ELSE apps.review_since END,
                             status = excluded.status,
                             url = excluded.url,
+                            health_status = CASE WHEN apps.health_url = excluded.health_url AND excluded.status = 'live' THEN apps.health_status ELSE 'unknown' END,
+                            health_checked_at = CASE WHEN apps.health_url = excluded.health_url AND excluded.status = 'live' THEN apps.health_checked_at END,
                             health_url = excluded.health_url,
                             mcp_resource = excluded.mcp_resource,
                             repo_url = excluded.repo_url,
@@ -636,7 +638,7 @@ impl Hub {
                     }
                     let changed = conn.execute(
                         "UPDATE apps SET visibility = ?1, status = ?2, updated_at = ?3, \
-                         review_since = CASE WHEN status != 'live' AND ?2 = 'live' THEN ?3 ELSE review_since END WHERE slug = ?4 AND mcp_resource = ?5 AND kind = ?6",
+                         review_since = CASE WHEN status != 'live' AND ?2 = 'live' THEN ?3 ELSE review_since END WHERE slug = ?4 AND mcp_resource = ?5 AND kind = ?6 AND health_url = ?7",
                         (
                             params.visibility.as_str(),
                             next_status.as_str(),
@@ -644,6 +646,7 @@ impl Hub {
                             params.slug.as_str(),
                             existing.mcp_resource.as_str(),
                             existing.kind.as_str(),
+                            existing.health_url.as_str(),
                         ),
                     )
                     .await

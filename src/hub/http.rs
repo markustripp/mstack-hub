@@ -139,10 +139,16 @@ async fn internal_resources(State(hub): State<Hub>, headers: HeaderMap) -> Respo
     }
 }
 
-/// Passively checks `/health` of registered apps every 60 seconds so the catalog stays live.
-pub fn spawn_health_checker(db: Db, http: reqwest::Client) {
+/// Only probe live endpoints reviewed by a Hub admin. Never follow redirects.
+pub fn spawn_health_checker(db: Db) -> anyhow::Result<()> {
+    let http = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()?;
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
             if let Err(error) = check_all_apps(&db, &http).await {
@@ -150,13 +156,14 @@ pub fn spawn_health_checker(db: Db, http: reqwest::Client) {
             }
         }
     });
+    Ok(())
 }
 
 async fn check_all_apps(db: &Db, http: &reqwest::Client) -> anyhow::Result<()> {
     let conn = db.connect()?;
     let mut rows = conn
         .query(
-            "SELECT slug, health_url FROM apps WHERE health_url != '' AND status != 'deprecated'",
+            "SELECT slug, health_url FROM apps WHERE health_url != '' AND status = 'live'",
             (),
         )
         .await?;
@@ -168,18 +175,51 @@ async fn check_all_apps(db: &Db, http: &reqwest::Client) -> anyhow::Result<()> {
     }
     drop(rows);
 
-    for (slug, url) in targets {
-        let status = match http.get(&url).timeout(Duration::from_secs(3)).send().await {
-            Ok(resp) if resp.status().is_success() => "up",
-            _ => "down",
+    let mut pending = targets.into_iter();
+    let mut checks = tokio::task::JoinSet::new();
+    loop {
+        for (slug, url) in pending.by_ref().take(8 - checks.len()) {
+            let request = http.get(&url);
+            checks.spawn(async move {
+                let up = request.send().await.is_ok_and(|r| r.status().is_success());
+                (slug, url, if up { "up" } else { "down" })
+            });
+        }
+        let Some(result) = checks.join_next().await else {
+            break;
         };
-        let now = Utc::now().to_rfc3339();
-        let _ = conn
-            .execute(
-                "UPDATE apps SET health_status = ?1, health_checked_at = ?2 WHERE slug = ?3",
-                (status, now.as_str(), slug.as_str()),
-            )
-            .await;
+        let (slug, url, status) = result?;
+        conn.execute(
+            "UPDATE apps SET health_status = ?1, health_checked_at = ?2
+             WHERE slug = ?3 AND health_url = ?4 AND status = 'live'",
+            (status, Utc::now().to_rfc3339(), slug, url),
+        )
+        .await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn health_checks_only_touch_live_apps() -> anyhow::Result<()> {
+    let (db, dir) = super::tests::test_db().await;
+    let conn = db.connect()?;
+    for status in ["draft", "live", "deprecated"] {
+        conn.execute(
+            "INSERT INTO apps (slug, name, kind, visibility, status, health_url, created_at, updated_at)
+             VALUES (?1, 'Test', 'mcp', 'private', ?1, 'http://localhost/health', '', '')",
+            [status],
+        ).await?;
+    }
+    let http = reqwest::Client::builder().https_only(true).build()?;
+    check_all_apps(&db, &http).await?;
+    let mut rows = conn
+        .query(
+            "SELECT slug FROM apps WHERE health_checked_at IS NOT NULL",
+            (),
+        )
+        .await?;
+    assert_eq!(rows.next().await?.unwrap().get::<String>(0)?, "live");
+    assert!(rows.next().await?.is_none());
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }

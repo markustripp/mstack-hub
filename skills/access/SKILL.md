@@ -27,6 +27,7 @@ In an emergency, a Hub admin calls `member_suspend` with `iss`, `sub`, and `susp
 - For a single app, use `grant_set` with `effect` set to `deny` for a non-owner.
 - **Revoke an open invite:** Call `invite_revoke` with the invite `id` from `members_list`.
 - **Promote a draft app to the organization:** Inspect the private draft via `app_get` first and briefly confirm with the reviewer:
+  - Do the MCP endpoint and optional HTTPS health URL belong to the approved service?
   - What `roles` does the app define, and which actions (if any) are accessible to all authenticated users?
   - Is the app protected via Better Auth roles/membership, network restrictions (company IP / VPN), or intentionally public?
   Then call `app_publish` with `visibility: "public"` and `status: "live"`.

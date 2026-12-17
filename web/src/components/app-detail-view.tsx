@@ -195,6 +195,12 @@ export function AppDetailView({
                 {app.roles.length > 0 ? app.roles.join(', ') : '-'}
               </p>
             </div>
+            {app.health_url && (
+              <div className="sm:col-span-2">
+                <span className="text-muted-foreground">Health endpoint</span>
+                <p className="mt-0.5 font-mono font-medium break-all">{app.health_url}</p>
+              </div>
+            )}
             {app.mcp_resource && (
               <div className="sm:col-span-2">
                 <span className="text-muted-foreground">MCP Endpoint</span>

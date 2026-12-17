@@ -1,13 +1,18 @@
 # mstack Hub
 
-An internal app catalog for one organization. Members can create drafts, request access and connect authorized services to their MCP client. Hub admins review endpoints, publish apps and assign roles.
+An internal app catalog for people and AI agents. Members find services, request access and get connection instructions.
 
-The Rust service serves the Vite and shadcn/ui frontend, MCP tools and built-in skills. It uses Axum, `rmcp 3.11.0` and embedded `turso 0.9.0-pre.6`. [mstack Auth](https://github.com/markustripp/mstack/tree/main/services/auth) handles sign-in separately.
+## Design
+
+- **Hub** manages ownership, approvals and role bundles. One Rust service hosts the MCP tools, skills and Vite UI. Turso stores the catalog.
+- **[Auth](https://github.com/markustripp/mstack/tree/main/services/auth)** handles sign-in and issues tokens for each resource. Each service enforces access.
+- **Clients** search connected tools and call services directly. The Hub stays out of the request path for tool calls.
 
 ## Catalog and access
 
 - Register internal MCP services, apps, websites and external MCP connectors. The creation form generates a starter prompt. `create_app_prompt` also supports websites. Selecting a service for a prompt grants no permissions.
 - Members see published company apps. They can request access with `access_request_create` and get connection instructions with `my_setup`.
+- Review the MCP and health URLs before activating an app. The Hub checks up to eight live HTTPS endpoints at a time every minute, with a three-second timeout and no redirects. Leave the health URL empty to skip checks. Changes to live endpoints require admin approval.
 - Assign bundles to members or one-time invites. Individual grants can allow or deny access and expire after a specified number of hours.
 - Auth can read live internal resources from `/internal/resources` and query `/internal/role` when issuing a token. Clients call each service directly. A Hub admin manages the catalog. App roles, external permissions and separate memberships such as Headcode CMS still apply.
 

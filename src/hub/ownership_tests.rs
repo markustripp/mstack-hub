@@ -108,6 +108,9 @@ async fn owner_access_survives_publication_and_bundle_removal() -> Result<()> {
         })
     };
     let _ = hub.app_publish(admin(), publish("private")).await?;
+    let mut changed = save("live");
+    changed.0.health_url = "https://other.example/health".into();
+    assert!(hub.app_upsert(owner(), changed).await.is_err());
     assert_eq!(
         effective_role_for_resource(&conn, "local", "maker", resource)
             .await?
