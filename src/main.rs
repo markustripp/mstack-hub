@@ -10,7 +10,7 @@ use axum::{
 use chrono::Utc;
 use mstack_hub::{
     MIGRATIONS, env,
-    hub::{Hub, http::spawn_health_checker},
+    hub::{Hub, catalog_write, http::spawn_health_checker},
     kit::{
         auth::Auth,
         db::{self, Db},
@@ -24,13 +24,11 @@ use mstack_hub::{
 };
 use serde::Deserialize;
 
-const USAGE: &str = "usage: mstack-hub [serve | migrate
+const USAGE: &str = "usage: mstack-hub [serve | --migrate
                    | invite create <editor|admin> [label]
                    | member add <iss> <sub> <editor|admin> [label]
                    | bundle assign <iss> <sub> <bundle-slug> [label]
-                   | owner bind <slug> <iss> <sub>
-                   | seed <seed.json>
-                   | backup <dest.db>]";
+                   | seed <seed.json>]";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -42,12 +40,12 @@ async fn main() -> Result<()> {
     }
 
     let data_dir = PathBuf::from(env("MSTACK_DATA_DIR", "./data"));
-    let db = Db::open(&data_dir.join("hub.db").to_string_lossy()).await?;
-    db.migrate(MIGRATIONS).await?;
+    let Some(db) = db::open(MIGRATIONS).await? else {
+        return Ok(());
+    };
 
     match args.as_slice() {
         [] | ["serve"] => serve(db, data_dir).await,
-        ["migrate"] => Ok(()),
         ["invite", "create", role] => create_invite(&db, role, "").await,
         ["invite", "create", role, label] => create_invite(&db, role, label).await,
         ["member", "add", iss, sub, role] => add_member(&db, iss, sub, role, "").await,
@@ -56,26 +54,10 @@ async fn main() -> Result<()> {
         ["bundle", "assign", iss, sub, bundle, label] => {
             assign_bundle(&db, iss, sub, bundle, label).await
         }
-        ["owner", "bind", slug, iss, sub] => {
-            let changed = db.connect()?.execute(
-                "UPDATE apps SET owner_iss = ?2 WHERE slug = ?1 AND owner_iss = '' AND owner_sub = ?3 \
-                 AND EXISTS (SELECT 1 FROM members WHERE iss = ?2 AND sub = ?3)",
-                (*slug, iss.trim_end_matches('/'), *sub),
-            ).await?;
-            if changed != 1 {
-                bail!("No matching legacy owner and member found");
-            }
-            Ok(())
-        }
         ["seed", file] => {
             let payload: SeedFile = serde_json::from_str(&std::fs::read_to_string(file)?)?;
             let (apps, bundles) = seed(&db, payload).await?;
             println!("seeded {apps} apps and {bundles} bundles");
-            Ok(())
-        }
-        ["backup", dest] => {
-            let bytes = db.backup_to(std::path::Path::new(dest)).await?;
-            println!("backup written to {dest} ({bytes} bytes)");
             Ok(())
         }
         _ => bail!(USAGE),
@@ -109,17 +91,18 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
     // Zero-PII first-boot bootstrap: mint one 24h admin invite token into `<data_dir>/bootstrap-invite.txt` (0600).
     let bootstrap_file = data_dir.join("bootstrap-invite.txt");
     {
-        let conn = db.connect()?;
-        if members::count_admins(&conn).await? > 0 {
+        let mut tx = catalog_write(&db).await?;
+        let conn = &mut *tx;
+        if members::count_admins(conn).await? > 0 {
             let _ = std::fs::remove_file(&bootstrap_file);
         } else {
-            let open_admin = members::list_open_invites(&conn)
+            let open_admin = members::list_open_invites(conn)
                 .await?
                 .into_iter()
                 .any(|i| i.role == Role::Admin);
             if !open_admin {
                 let (info, token) =
-                    members::create_invite(&conn, Role::Admin, "Bootstrap admin", 24, "bootstrap")
+                    members::create_invite(conn, Role::Admin, "Bootstrap admin", 24, "bootstrap")
                         .await?;
                 write_secret_file(&bootstrap_file, &token)?;
                 tracing::info!(
@@ -130,6 +113,7 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
                 );
             }
         }
+        tx.commit().await?;
     }
 
     if let (Ok(url), Ok(secret)) = (
@@ -138,10 +122,6 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
     ) && !url.is_empty()
     {
         events::spawn_worker(db.clone(), http.clone(), url, secret);
-    }
-
-    if let Some(backup_cfg) = db::BackupConfig::from_env(data_dir.join("backups"), "hub") {
-        db.spawn_backup_worker(backup_cfg);
     }
 
     spawn_health_checker(db.clone())?;
@@ -154,7 +134,6 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
     let hub = Hub {
         db,
         base_url: base_url.clone(),
-        data_dir,
         internal_secret,
         skills: catalog,
     };
@@ -205,8 +184,10 @@ async fn create_invite(db: &Db, role: &str, label: &str) -> Result<()> {
     let Some(role) = Role::parse(role) else {
         bail!("role must be 'editor' or 'admin'");
     };
-    let conn = db.connect()?;
-    let (info, token) = members::create_invite(&conn, role, label, 24, "cli").await?;
+    let mut tx = catalog_write(db).await?;
+    let conn = &mut *tx;
+    let (info, token) = members::create_invite(conn, role, label, 24, "cli").await?;
+    tx.commit().await?;
     println!("invite id: {}", info.id);
     println!("role:      {}", info.role.as_str());
     println!("expires:   {}", info.expires_at);
@@ -219,22 +200,31 @@ async fn add_member(db: &Db, iss: &str, sub: &str, role: &str, label: &str) -> R
     let Some(role) = Role::parse(role) else {
         bail!("role must be 'editor' or 'admin'");
     };
-    let conn = db.connect()?;
-    members::upsert_member(&conn, iss, sub, role, label, "cli").await?;
+    let mut tx = catalog_write(db).await?;
+    let conn = &mut *tx;
+    members::upsert_member(conn, iss, sub, role, label, "cli").await?;
+    tx.commit().await?;
     println!("added {} ({}) as {}", sub, iss, role.as_str());
     Ok(())
 }
 
 async fn assign_bundle(db: &Db, iss: &str, sub: &str, bundle: &str, label: &str) -> Result<()> {
-    let conn = db.connect()?;
+    let mut tx = catalog_write(db).await?;
+    let conn = &mut *tx;
     let iss = iss.trim_end_matches('/');
     let now = Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT OR IGNORE INTO user_bundles (iss, sub, bundle_slug, label, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        (iss, sub, bundle, label, now.as_str()),
+    sqlx::query(
+        "INSERT INTO user_bundles (iss, sub, bundle_slug, label, created_at) \
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
     )
+    .bind(iss)
+    .bind(sub)
+    .bind(bundle)
+    .bind(label)
+    .bind(&now)
+    .execute(&mut *conn)
     .await?;
+    tx.commit().await?;
     println!("assigned bundle '{bundle}' to {sub} ({iss})");
     Ok(())
 }
@@ -299,21 +289,19 @@ fn default_live() -> String {
 }
 
 async fn seed(db: &Db, file: SeedFile) -> Result<(usize, usize)> {
-    let conn = db.connect()?;
+    let mut tx = catalog_write(db).await?;
+    let conn = &mut *tx;
     let now = Utc::now().to_rfc3339();
     let app_count = file.apps.len();
     let bundle_count = file.bundles.len();
 
-    db::transaction(&conn, anyhow::Error::from, || async {
-        for app in &file.apps {
-            let roles_json = serde_json::to_string(&app.roles).unwrap_or_else(|_| "[]".into());
-            let tags_json = serde_json::to_string(&app.tags).unwrap_or_else(|_| "[]".into());
-            conn.execute(
-                "INSERT INTO apps (
+    for app in &file.apps {
+        sqlx::query(
+            "INSERT INTO apps (
                     slug, name, tagline, kind, visibility, status, url, health_url,
-                    mcp_resource, repo_url, usage_md, roles_json, tags_json, owner_sub,
+                    mcp_resource, repo_url, usage_md, roles, tags, owner_sub,
                     created_at, updated_at, review_since
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'seed', ?14, ?14, CASE WHEN ?6 = 'live' THEN ?14 END)
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'seed', $14, $14, CASE WHEN $6 = 'live' THEN $14 END)
                  ON CONFLICT (slug) DO UPDATE SET
                     name = excluded.name,
                     tagline = excluded.tagline,
@@ -326,54 +314,55 @@ async fn seed(db: &Db, file: SeedFile) -> Result<(usize, usize)> {
                     mcp_resource = excluded.mcp_resource,
                     repo_url = excluded.repo_url,
                     usage_md = excluded.usage_md,
-                    roles_json = excluded.roles_json,
-                    tags_json = excluded.tags_json,
+                    roles = excluded.roles,
+                    tags = excluded.tags,
                     updated_at = excluded.updated_at",
-                (
-                    app.slug.as_str(),
-                    app.name.as_str(),
-                    app.tagline.as_str(),
-                    app.kind.as_str(),
-                    app.visibility.as_str(),
-                    app.status.as_str(),
-                    app.url.as_str(),
-                    app.health_url.as_str(),
-                    app.mcp_resource.trim_end_matches('/'),
-                    app.repo_url.as_str(),
-                    app.usage_md.as_str(),
-                    roles_json.as_str(),
-                    tags_json.as_str(),
-                    now.as_str(),
-                ),
-            )
-            .await?;
-        }
+        )
+        .bind(&app.slug)
+        .bind(&app.name)
+        .bind(&app.tagline)
+        .bind(&app.kind)
+        .bind(&app.visibility)
+        .bind(&app.status)
+        .bind(&app.url)
+        .bind(&app.health_url)
+        .bind(app.mcp_resource.trim_end_matches('/'))
+        .bind(&app.repo_url)
+        .bind(&app.usage_md)
+        .bind(&app.roles)
+        .bind(&app.tags)
+        .bind(&now)
+        .execute(&mut *conn)
+        .await?;
+    }
 
-        for b in &file.bundles {
-            conn.execute(
-                "INSERT INTO bundles (slug, name, description, updated_at) VALUES (?1, ?2, ?3, ?4) \
+    for b in &file.bundles {
+        sqlx::query(
+            "INSERT INTO bundles (slug, name, description, updated_at) VALUES ($1, $2, $3, $4) \
                  ON CONFLICT (slug) DO UPDATE SET name = excluded.name, description = excluded.description, updated_at = excluded.updated_at",
-                (
-                    b.slug.as_str(),
-                    b.name.as_str(),
-                    b.description.as_str(),
-                    now.as_str(),
-                ),
-            )
+        )
+        .bind(&b.slug)
+        .bind(&b.name)
+        .bind(&b.description)
+        .bind(&now)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("DELETE FROM bundle_apps WHERE bundle_slug = $1")
+            .bind(&b.slug)
+            .execute(&mut *conn)
             .await?;
-            conn.execute("DELETE FROM bundle_apps WHERE bundle_slug = ?1", [b.slug.as_str()])
-                .await?;
-            for m in &b.apps {
-                conn.execute(
-                    "INSERT INTO bundle_apps (bundle_slug, app_slug, role) VALUES (?1, ?2, ?3)",
-                    (b.slug.as_str(), m.app_slug.as_str(), m.role.as_str()),
-                )
-                .await?;
-            }
+        for m in &b.apps {
+            sqlx::query(
+                "INSERT INTO bundle_apps (bundle_slug, app_slug, role) VALUES ($1, $2, $3)",
+            )
+            .bind(&b.slug)
+            .bind(&m.app_slug)
+            .bind(&m.role)
+            .execute(&mut *conn)
+            .await?;
         }
-        Ok(())
-    })
-    .await?;
+    }
+    tx.commit().await?;
 
     Ok((app_count, bundle_count))
 }

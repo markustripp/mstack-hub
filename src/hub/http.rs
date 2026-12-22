@@ -80,7 +80,7 @@ async fn internal_role(
     if let Some(resp) = check_secret(&headers, &hub.internal_secret) {
         return resp;
     }
-    let conn = match hub.db.connect() {
+    let mut conn = match hub.db.acquire().await {
         Ok(c) => c,
         Err(error) => {
             tracing::error!(%error, "db connect failed");
@@ -91,10 +91,10 @@ async fn internal_role(
                 .into_response();
         }
     };
-    match effective_role_for_resource(&conn, &q.iss, &q.sub, &q.resource).await {
+    match effective_role_for_resource(&mut conn, &q.iss, &q.sub, &q.resource).await {
         Ok((app, role)) => {
             if let (Some(app_slug), Some(_)) = (&app, &role)
-                && let Err(error) = record_app_usage(&conn, app_slug).await
+                && let Err(error) = record_app_usage(&mut conn, app_slug).await
             {
                 tracing::warn!(app = %app_slug, %error, "failed to record app usage");
             }
@@ -115,7 +115,7 @@ async fn internal_resources(State(hub): State<Hub>, headers: HeaderMap) -> Respo
     if let Some(resp) = check_secret(&headers, &hub.internal_secret) {
         return resp;
     }
-    let conn = match hub.db.connect() {
+    let mut conn = match hub.db.acquire().await {
         Ok(c) => c,
         Err(error) => {
             tracing::error!(%error, "db connect failed");
@@ -126,7 +126,7 @@ async fn internal_resources(State(hub): State<Hub>, headers: HeaderMap) -> Respo
                 .into_response();
         }
     };
-    match list_live_mcp_resources(&conn).await {
+    match list_live_mcp_resources(&mut conn).await {
         Ok(resources) => Json(json!({ "resources": resources })).into_response(),
         Err(error) => {
             tracing::error!(%error, "resources lookup failed");
@@ -160,21 +160,11 @@ pub fn spawn_health_checker(db: Db) -> anyhow::Result<()> {
 }
 
 async fn check_all_apps(db: &Db, http: &reqwest::Client) -> anyhow::Result<()> {
-    let conn = db.connect()?;
-    let mut rows = conn
-        .query(
-            "SELECT slug, health_url FROM apps WHERE health_url != '' AND status = 'live'",
-            (),
-        )
-        .await?;
-    let mut targets = Vec::new();
-    while let Some(row) = rows.next().await? {
-        let slug: String = row.get(0)?;
-        let url: String = row.get(1)?;
-        targets.push((slug, url));
-    }
-    drop(rows);
-
+    let targets = sqlx::query_as::<_, (String, String)>(
+        "SELECT slug, health_url FROM apps WHERE health_url != '' AND status = 'live'",
+    )
+    .fetch_all(db)
+    .await?;
     let mut pending = targets.into_iter();
     let mut checks = tokio::task::JoinSet::new();
     loop {
@@ -189,11 +179,15 @@ async fn check_all_apps(db: &Db, http: &reqwest::Client) -> anyhow::Result<()> {
             break;
         };
         let (slug, url, status) = result?;
-        conn.execute(
-            "UPDATE apps SET health_status = ?1, health_checked_at = ?2
-             WHERE slug = ?3 AND health_url = ?4 AND status = 'live'",
-            (status, Utc::now().to_rfc3339(), slug, url),
+        sqlx::query(
+            "UPDATE apps SET health_status = $1, health_checked_at = $2
+             WHERE slug = $3 AND health_url = $4 AND status = 'live'",
         )
+        .bind(status)
+        .bind(Utc::now().to_rfc3339())
+        .bind(slug)
+        .bind(url)
+        .execute(db)
         .await?;
     }
     Ok(())
@@ -201,25 +195,23 @@ async fn check_all_apps(db: &Db, http: &reqwest::Client) -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn health_checks_only_touch_live_apps() -> anyhow::Result<()> {
-    let (db, dir) = super::tests::test_db().await;
-    let conn = db.connect()?;
+    let db = crate::kit::db::test_db(crate::MIGRATIONS).await?;
     for status in ["draft", "live", "deprecated"] {
-        conn.execute(
+        sqlx::query(
             "INSERT INTO apps (slug, name, kind, visibility, status, health_url, created_at, updated_at)
-             VALUES (?1, 'Test', 'mcp', 'private', ?1, 'http://localhost/health', '', '')",
-            [status],
-        ).await?;
+             VALUES ($1, 'Test', 'mcp', 'private', $1, 'http://localhost/health', '', '')",
+        )
+        .bind(status)
+        .execute(&db)
+        .await?;
     }
     let http = reqwest::Client::builder().https_only(true).build()?;
     check_all_apps(&db, &http).await?;
-    let mut rows = conn
-        .query(
-            "SELECT slug FROM apps WHERE health_checked_at IS NOT NULL",
-            (),
-        )
-        .await?;
-    assert_eq!(rows.next().await?.unwrap().get::<String>(0)?, "live");
-    assert!(rows.next().await?.is_none());
-    std::fs::remove_dir_all(dir)?;
+    let checked = sqlx::query_scalar::<_, String>(
+        "SELECT slug FROM apps WHERE health_checked_at IS NOT NULL",
+    )
+    .fetch_all(&db)
+    .await?;
+    assert_eq!(checked, ["live"]);
     Ok(())
 }

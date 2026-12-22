@@ -1,6 +1,7 @@
 import type {
   AccessRequest,
   AppDetail,
+  Development,
   AppRecord,
   AppSummary,
   Bundle,
@@ -37,7 +38,7 @@ export const MOCK_PERSONAS: MockPersona[] = [
     roleLabel: 'App Owner',
     sub: 'usr_anna_owner',
     hubRole: 'editor',
-    bundles: ['engineering'],
+    bundles: ['engineering', 'mstack-infrastructure'],
   },
   {
     id: 'member',
@@ -75,6 +76,8 @@ function buildCommands(app: AppRecord): InstallCommands | null {
 function daysAgoIso(days: number): string {
   return new Date(Date.now() - days * 86_400_000).toISOString()
 }
+
+const development = new Map<string, Development>()
 
 const state = {
   apps: [
@@ -523,6 +526,7 @@ export async function mockMcpCall<T = unknown>(
 ): Promise<T> {
   const persona = getMockPersona()
   const isAdmin = persona.hubRole === 'admin'
+  const canCreateInfrastructure = isAdmin || persona.bundles.includes('mstack-infrastructure')
 
   if (state.members.some((m) => m.sub === persona.sub && m.suspended)) throw new Error('Hub membership suspended.')
   switch (name) {
@@ -541,8 +545,11 @@ export async function mockMcpCall<T = unknown>(
       app.owner_sub = member.sub
       return { ok: true } as T
     }
+    case 'apps_list':
     case 'my_setup': {
-      const apps = visibleApps(persona).filter(
+      const visible = visibleApps(persona)
+      if (name === 'apps_list' && !args.include_setup) return { apps: visible } as T
+      const apps = visible.filter(
         (a) => a.status !== 'deprecated' && (a.visibility === 'public' || a.owner_sub === persona.sub),
       )
       const accessible = apps
@@ -563,15 +570,13 @@ export async function mockMcpCall<T = unknown>(
         iss: ISSUER,
         sub: persona.sub,
         hub_role: persona.hubRole,
+        can_create_infrastructure: canCreateInfrastructure,
         bundles: persona.bundles,
         accessible_apps: accessible,
         requestable_apps: requestable,
       }
-      return res as T
+      return (name === 'apps_list' ? { apps: visible, setup: res } : res) as T
     }
-
-    case 'apps_list':
-      return { apps: visibleApps(persona) } as T
 
     case 'app_get': {
       const slug = String(args.slug ?? '')
@@ -580,6 +585,7 @@ export async function mockMcpCall<T = unknown>(
       if (!raw || !summary) throw new Error(`App '${slug}' not found`)
       const app: AppRecord = { ...raw, ...summary }
       const detail: AppDetail = {
+        development: isAdmin || app.owner_sub === persona.sub ? development.get(slug) ?? null : null,
         app,
         install_commands: app.has_access ? buildCommands(app) : null,
       }
@@ -712,7 +718,27 @@ export async function mockMcpCall<T = unknown>(
       return app as T
     }
 
+    case 'app_development_update': {
+      const slug = String(args.slug)
+      const dev = development.get(slug)
+      const owner = state.apps.find(a => a.slug === slug)?.owner_sub === persona.sub
+      const stage = args.stage as Development['stage']
+      if (!dev || (!isAdmin && (!owner || stage !== 'in_review'))) throw new Error('Access denied')
+      const url = new URL(String(args.pull_request))
+      if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname === '/') {
+        throw new Error('Use an HTTPS pull request URL without credentials, query or fragment.')
+      }
+      if (stage === 'deployed') {
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(String(args.revision))) throw new Error('Supply the full deployed commit hash.')
+        dev.deployed_revision = String(args.revision)
+      }
+      dev.stage = stage
+      dev.pull_request = String(args.pull_request)
+      return { ok: true } as T
+    }
+
     case 'app_delete': {
+      development.delete(String(args.slug))
       const slug = String(args.slug ?? '')
       state.apps = state.apps.filter((a) => a.slug !== slug)
       return { ok: true } as T
@@ -730,7 +756,15 @@ export async function mockMcpCall<T = unknown>(
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '')
 
-      if (registerDraft && slug && !state.apps.some((a) => a.slug === slug)) {
+      if (args.mode === 'infrastructure' && !canCreateInfrastructure) throw new Error('Infrastructure access required.')
+      const business = args.mode !== 'infrastructure'
+      if (!slug) throw new Error('Name must contain at least one letter or digit.')
+      if (registerDraft) {
+        if (state.apps.some(a => a.slug === slug)) throw new Error('This name is taken. Choose a different app name.')
+        development.set(slug, {
+          mode: business ? 'business' : 'infrastructure', connected_mcps: connectedMcps,
+          stage: 'draft', pull_request: null, deployed_revision: null,
+        })
         const now = new Date().toISOString()
         state.apps.unshift({
           slug,
@@ -755,26 +789,12 @@ export async function mockMcpCall<T = unknown>(
         })
       }
 
-      const connectedBlock =
-        connectedMcps.length > 0
-          ? `\nConnected existing company MCP services (call ONLY via /mcp with user-delegated auth; never access their database directly):\n${connectedMcps
-              .map((s) => {
-                const a = state.apps.find((x) => x.slug === s)
-                return `- ${a?.name ?? s} (\`${s}\`): ${a?.mcp_resource || 'see catalog'}`
-              })
-              .join('\n')}\n`
-          : ''
-
-      const prompt = `Build a new internal mstack app named '${appName}' (slug: \`${slug}\`).
-Architecture: Single-container Rust MCP service (embedded Turso DB) + embedded Vite shadcn/ui web app.
-
-Goal: ${description}
-${connectedBlock}
-Starter web app requirements:
-1. Start with a clean landing page showing what '${appName}' does and a Sign in button (same-origin OAuth 2.1 PKCE).
-2. Once signed in with permission, show the app's UI (or, for MCP-first tools, the user's status, role, and 1-click Claude setup instructions).
-3. Follow mstack guardrails: Rust Clippy denies unwrap/expect/panic/todo, every #[tool] uses audit::begin(...), and Vite UI uses standard shadcn/ui (--base ui-sdk) semantic tokens only.
-4. Register & update the private draft \`${slug}\` in the Hub once ready for team review.`
+      const prompt = [
+        business
+          ? 'Use the mstack-prototype skill from markustripp/mstack to create a clickable local prototype. Mock all connections with sample data. No live calls, credentials, Rust build, Git changes or deployment.'
+          : 'Use mstack-init to build a Rust MCP service with company sign-in. Include a Vite and shadcn/ui web interface showing how to connect to Claude.',
+        appName, description, ...connectedMcps,
+      ].join('\n')
 
       return { slug, prompt, registered_draft: registerDraft } as T
     }

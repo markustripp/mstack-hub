@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react'
-import { Bell, KeyRound, LogOut, Plus, RefreshCw, Shield, User } from 'lucide-react'
-import { mcpCall } from '@/api/client'
+import { Bell, KeyRound, LogOut, RefreshCw, Shield, User } from 'lucide-react'
+import { loadCatalog, mcpCall } from '@/api/client'
 import { resolveLogoSrc } from '@/config'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -200,16 +200,10 @@ export function HubApp({
   const refreshAll = useCallback(async (closeDetail = false) => {
     setRefreshing(true)
     try {
-      const [s, a, r] = await Promise.all([
-        mcpCall<MySetupResult>('my_setup'),
-        mcpCall<{ apps: AppSummary[] }>('apps_list'),
-        mcpCall<{ requests: AccessRequest[] }>('access_requests_list').catch(() => ({
-          requests: [] as AccessRequest[],
-        })),
-      ])
-      setSetup(s)
-      setApps(a.apps)
-      setRequests(r.requests)
+      const catalog = await loadCatalog()
+      setSetup(catalog.setup)
+      setApps(catalog.apps)
+      setRequests(catalog.requests)
       if (selectedSlug && !closeDetail) {
         const d = await mcpCall<AppDetail>('app_get', { slug: selectedSlug })
         setDetail(d)
@@ -305,10 +299,9 @@ export function HubApp({
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      {/* Clean, Wider Single-Row Header */}
       <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-6">
-          <div className="flex items-center gap-7">
+        <div className="mx-auto flex min-h-14 max-w-7xl flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-4 sm:px-6">
+          <div className="flex items-center gap-1 sm:gap-7">
             <button
               type="button"
               onClick={() => navigateTo('home')}
@@ -321,7 +314,7 @@ export function HubApp({
                   {orgName.slice(0, 1).toUpperCase()}
                 </div>
               )}
-              <span className="text-sm font-semibold tracking-tight">{orgName}</span>
+              <span className="sr-only text-sm font-semibold tracking-tight sm:not-sr-only">{orgName}</span>
             </button>
 
             <nav aria-label="Primary" className="flex items-center gap-1">
@@ -334,7 +327,7 @@ export function HubApp({
                     key={item.id}
                     type="button"
                     onClick={() => navigateTo(item.id)}
-                    className={`rounded-lg px-3 py-1.5 text-sm transition-colors ${
+                    className={`rounded-lg px-2 py-1.5 text-sm transition-colors sm:px-3 ${
                       active
                         ? 'bg-accent font-medium text-foreground'
                         : 'text-muted-foreground hover:text-foreground'
@@ -347,11 +340,7 @@ export function HubApp({
             </nav>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button type="button" size="sm" onClick={() => navigateTo('create')}>
-              <Plus className="size-4" />
-              <span className="hidden sm:inline">New App</span>
-            </Button>
+          <div className="flex items-center gap-0.5 sm:gap-2">
 
             {/* Notifications / Approvals Bell */}
             <Button
@@ -442,6 +431,7 @@ export function HubApp({
       <main className="mx-auto max-w-7xl px-6 py-8 pb-24">
         {page === 'create' ? (
           <CreateAppView
+            canCreateInfrastructure={setup.can_create_infrastructure}
             apps={apps}
             onBack={() => navigateTo('home')}
             onCreated={async () => {
@@ -458,8 +448,8 @@ export function HubApp({
             onTogglePin={togglePin}
             onOpenApp={(slug) => void openApp(slug, 'home')}
             onOpenCatalog={() => navigateTo('catalog')}
-            onOpenConnectAi={() => navigateTo('setup')}
             onOpenCreateApp={() => navigateTo('create')}
+            onOpenConnectAi={() => navigateTo('setup')}
           />
         ) : page === 'setup' ? (
           <MySetupView setup={setup} onOpenApp={(slug) => void openApp(slug, 'catalog')} />
@@ -531,6 +521,7 @@ export function HubApp({
           </div>
         ) : selectedSlug ? (
           <AppDetailView
+            onUpdated={refreshAll}
             detail={detail}
             loading={loadingDetail}
             isAdmin={isAdmin}

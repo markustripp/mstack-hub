@@ -1,26 +1,16 @@
 ---
 name: builder
-description: Guide team members through creating a new MCP Service (Rust, Turso), Internal App (Vite, shadcn/ui), and/or Website / E-Commerce (Next.js, SEO) and registering it in the catalog.
+description: Start a Business App prototype or an Infrastructure App and track its review and deployment in the Hub.
 ---
 
-# Building & Publishing Apps
+# Create an app
 
-Every team member can draft new apps privately and request company-wide publication once ready.
+1. Call `create_app_prompt` with `name`, `description` and `mode`. Default to `business` for a new app. Skip technical choices. Only offer `infrastructure` for an explicit service request if `my_setup.can_create_infrastructure` is true. Pass existing service slugs as `connected_mcps`. This grants no access. A private draft is reserved by default. Set `register_draft: false` for a prompt only.
+2. For a Business App, use [mstack-prototype](https://github.com/markustripp/mstack/tree/main/skills/mstack-prototype) locally. Stop at a working screen with synthetic data. Let the owner try it before starting backend work.
+3. For an Infrastructure App, use `mstack-init`. Always include a web interface. At minimum, show how to connect to Claude. For an approved prototype, keep the UI when adding the service. Confirm roles, network access and data sources before enabling real connections.
 
-## Workflow
+# Review and release
 
-1. **Clarify access defaults first:**
-   Before generating a new app, ask the owner briefly:
-   - The creator gets app admin rights. Who else should have access?
-   - Which roles should it define (`viewer`, `editor`, `admin`), and are any routes public or restricted at the network layer (company IP / VPN)?
-2. **Generate a starter prompt + draft entry:**
-   Call `create_app_prompt` with:
-   - `components`: any combination of `"mcp"` (**MCP Service** — Rust, Turso on `markustripp/mstack`), `"internal-app"` (**Internal App** — embedded Vite + `shadcn/ui` SPA via `src/kit/spa.rs`), and `"website"` (**Website / E-Commerce** — Next.js + SEO)
-   - `name` and short `description`
-   - `register_draft: true` (default) to reserve the slug as a `private` draft visible only to the creator and Hub admins.
-3. **Iterate privately:**
-   As the app comes online, update `url`, `health_url`, `mcp_resource`, `repo_url`, `usage_md`, and `roles` with `app_upsert` (keeping `visibility: "private"`).
-   - Tip: Document in `usage_md` both 3-5 concrete example prompts **and** the app's auth model (which actions require a Hub role vs. any signed-in user vs. network restriction).
-   - Internal MCP services (`kind: "mcp"`) with a non-empty `mcp_resource` are automatically synced to `mstack-auth` via `/internal/resources`.
-4. **Publish to the organization:**
-   A Hub admin verifies the MCP endpoint, the optional HTTPS health URL and the roles. Use `app_publish` with `status` set to `live` and `visibility` set to `private` for the owner, or `public` for the organization. Add team access through `bundle_upsert`.
+- When the owner asks to submit, follow the company repository's checks and pull request process. For a guided draft, the owner or a Hub admin calls `app_development_update` with `slug`, `stage: "in_review"` and the HTTPS `pull_request` URL. Never put secrets in links.
+- A Hub admin verifies the outcome in Git and reports `changes_requested` or `merged` with the same URL. Report `deployment_failed` or `deployed` after the operator runs the deployment. Supply the full commit hash as `revision` on success. Use `app_get` to check the result. Reporting status performs no Git or deployment operations.
+- Keep the draft private. Set `url`, `health_url`, `mcp_resource`, `repo_url`, `usage_md` and `roles` with `app_upsert`. A Hub admin verifies endpoints and roles before calling `app_publish` with `status: "live"` and `visibility: "private"`. Organization-wide publication requires a separate decision.

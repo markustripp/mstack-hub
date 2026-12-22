@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { AppDetail, AppRecord } from '@/types/hub'
+import { DevelopmentPanel } from './development-panel'
 import { Markdown } from './markdown'
 import { appCategory, appInitials, CopyButton, HealthDot } from './shared'
 
@@ -35,6 +36,7 @@ export function AppDetailView({
   onBack,
   onRequestAccess,
   onEdit,
+  onUpdated,
   onPublish,
   onTransfer,
   onDelete,
@@ -49,6 +51,7 @@ export function AppDetailView({
   onTogglePin: (slug: string) => void
   onBack: () => void
   onRequestAccess: (app: AppRecord) => void
+  onUpdated: () => Promise<void>
   onEdit: (app: AppRecord) => void
   onPublish: (app: AppRecord, visibility: 'private' | 'public') => Promise<void>
   onTransfer: (app: AppRecord) => void
@@ -103,7 +106,7 @@ export function AppDetailView({
               <ExternalLink className="size-3.5" />
             </Button>
           )}
-          {app.kind !== 'external-mcp' && app.my_role !== 'admin' && (
+          {app.status === 'live' && app.kind !== 'external-mcp' && app.my_role !== 'admin' && (
             <Button
               type="button"
               size="sm"
@@ -184,6 +187,10 @@ export function AppDetailView({
         </CardHeader>
 
         <CardContent className="space-y-4">
+          {detail.development && (
+            <DevelopmentPanel key={app.slug + detail.development.stage} slug={app.slug}
+              dev={detail.development} isAdmin={isAdmin} onUpdated={onUpdated} />
+          )}
           <div className="grid gap-3 rounded-2xl border bg-muted/30 p-4 text-xs sm:grid-cols-2">
             <div>
               <span className="text-muted-foreground">Slug</span>
@@ -242,7 +249,7 @@ export function AppDetailView({
               </AlertDescription>
             </Alert>
           )}
-          {!app.has_access && app.kind !== 'external-mcp' && (
+          {app.status === 'live' && !app.has_access && app.kind !== 'external-mcp' && (
             <Alert>
               <Shield className="size-4" />
               <AlertTitle>You don’t have access to this service yet</AlertTitle>

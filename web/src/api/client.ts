@@ -18,7 +18,7 @@ let cachedToken: { value: string; expiresAt: number } | null = null;
 let rpcId = 0;
 
 import { DEFAULT_HUB_CONFIG } from "@/config";
-import type { HubConfig } from "@/types/hub";
+import type { AccessRequest, AppSummary, HubConfig, MySetupResult } from "@/types/hub";
 
 export { DEFAULT_HUB_CONFIG };
 
@@ -173,4 +173,12 @@ export async function mcpCall<T = unknown>(name: string, args: object = {}): Pro
     throw new ToolError(text, 400);
   }
   return body.result?.structuredContent as T;
+}
+
+export async function loadCatalog() {
+  const [catalog, requests] = await Promise.all([
+    mcpCall<{ apps: AppSummary[]; setup: MySetupResult }>("apps_list", { include_setup: true }),
+    mcpCall<{ requests: AccessRequest[] }>("access_requests_list").catch(() => ({ requests: [] })),
+  ]);
+  return { ...catalog, requests: requests.requests };
 }

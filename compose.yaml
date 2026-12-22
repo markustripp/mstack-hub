@@ -8,6 +8,7 @@ services:
       - mstack_hub_data:/data
       - ${MSTACK_HUB_CONFIG_DIR:-./config}:/config:ro
     environment:
+      DATABASE_URL: ${HUB_DATABASE_URL:?Set HUB_DATABASE_URL}
       HOST: 0.0.0.0
       PORT: "3080"
       MSTACK_DATA_DIR: /data

@@ -10,8 +10,8 @@ export function HomeView({
   onTogglePin,
   onOpenApp,
   onOpenCatalog,
-  onOpenConnectAi,
   onOpenCreateApp,
+  onOpenConnectAi,
 }: {
   config: HubConfig
   apps: AppSummary[]
@@ -19,8 +19,8 @@ export function HomeView({
   onTogglePin: (slug: string) => void
   onOpenApp: (slug: string) => void
   onOpenCatalog: () => void
-  onOpenConnectAi: () => void
   onOpenCreateApp: () => void
+  onOpenConnectAi: () => void
 }) {
   const pinnedSet = new Set(pinnedSlugs)
   const favoriteApps = apps.filter((a) => pinnedSet.has(a.slug))
@@ -160,23 +160,10 @@ export function HomeView({
               <div className="flex size-9 items-center justify-center rounded-xl bg-muted text-foreground">
                 <Sparkles className="size-4" />
               </div>
-              <h3 className="text-sm font-semibold">3. Build a new app (here or in Claude)</h3>
+              <h3 className="text-sm font-semibold">3. Build a new app</h3>
               <p className="text-sm leading-relaxed text-muted-foreground">
-                Use <strong>Create an App</strong> for a guided starter prompt, or skip this
-                dashboard completely and ask Claude directly to create a new Hub app for you.
+                Select <strong>Create an App</strong>, describe what you need and try a clickable prototype with sample data in Claude Code or Codex.
               </p>
-            </div>
-            <div>
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                className="h-auto p-0"
-                onClick={onOpenCreateApp}
-              >
-                Create an app
-                <ArrowRight className="size-3.5" />
-              </Button>
             </div>
           </div>
         </div>
