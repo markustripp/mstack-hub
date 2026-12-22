@@ -38,7 +38,17 @@ export type AppRecord = AppSummary & {
   updated_at: string;
 };
 
+export type AppMode = 'business' | 'infrastructure'
+export type Development = {
+  mode: AppMode
+  connected_mcps: string[]
+  stage: 'draft' | 'in_review' | 'changes_requested' | 'merged' | 'deployment_failed' | 'deployed'
+  pull_request: string | null
+  deployed_revision: string | null
+}
+
 export type AppDetail = {
+  development: Development | null
   app: AppRecord;
   install_commands: InstallCommands | null;
 };
@@ -84,6 +94,7 @@ export type MySetupResult = {
   iss: string;
   sub: string;
   hub_role: "editor" | "admin" | null;
+  can_create_infrastructure: boolean;
   bundles: string[];
   accessible_apps: SetupEntry[];
   requestable_apps: string[];

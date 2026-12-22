@@ -7,7 +7,6 @@ import {
   Plus,
   Search,
   Sparkles,
-  Terminal,
   X,
 } from 'lucide-react'
 import { mcpCall } from '@/api/client'
@@ -15,7 +14,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
+import { Switch } from '@/components/ui/switch'
 import {
   Dialog,
   DialogContent,
@@ -49,20 +48,22 @@ const EXAMPLE_IDEAS = [
 ] as const
 
 export function CreateAppView({
+  canCreateInfrastructure,
   apps,
   onBack,
   onCreated,
   onOpenApp,
 }: {
+  canCreateInfrastructure: boolean
   apps: AppSummary[]
   onBack: () => void
   onCreated: () => Promise<void>
   onOpenApp: (slug: string) => void
 }) {
+  const [infrastructure, setInfrastructure] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [connectedMcps, setConnectedMcps] = useState<string[]>([])
-  const [registerDraft, setRegisterDraft] = useState(true)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pickerQuery, setPickerQuery] = useState('')
   const [pickerCategory, setPickerCategory] = useState('all')
@@ -112,9 +113,8 @@ export function CreateAppView({
       const res = await mcpCall<CreateAppPromptResult>('create_app_prompt', {
         name: name.trim(),
         description: description.trim(),
-        components: ['mcp', 'internal-app'],
+        mode: canCreateInfrastructure && infrastructure ? 'infrastructure' : 'business',
         connected_mcps: connectedMcps,
-        register_draft: registerDraft,
       })
       setResult(res)
       if (res.registered_draft) {
@@ -137,10 +137,7 @@ export function CreateAppView({
       <div className="space-y-2">
         <h1 className="text-2xl font-semibold tracking-tight">Create a new app</h1>
         <p className="text-sm leading-relaxed text-muted-foreground">
-          Describe what your tool should do and we’ll generate a ready-to-paste prompt for Claude
-          Code. Every new app automatically includes an <strong>MCP service</strong> and a{' '}
-          <strong>web app</strong>, starting with a clean overview page, company sign-in, and
-          Claude install instructions.
+          Describe your app and copy the prompt into Claude Code or Codex. Your app starts as a private draft.
         </p>
       </div>
 
@@ -148,16 +145,11 @@ export function CreateAppView({
         <>
           <Alert>
             <Sparkles className="size-4" />
-            <AlertTitle>Prefer to stay in Claude?</AlertTitle>
+            <AlertTitle>Already connected to the Hub?</AlertTitle>
             <AlertDescription>
-              Once the Hub is connected to Claude Code, you can skip this form and simply ask
-              Claude:{' '}
-              <span className="font-mono text-foreground">
-                “Create a new Hub app called Campaign Briefing…”
-              </span>
+              Ask Claude Code or Codex to “Create a prototype for campaign briefings.”
             </AlertDescription>
           </Alert>
-
           <Card>
             <CardContent className="pt-6">
               <form onSubmit={submit} className="space-y-6">
@@ -183,10 +175,8 @@ export function CreateAppView({
                     placeholder="Describe the problem it solves, who uses it, and what data or actions it needs…"
                     required
                   />
-                  <FieldDescription>
-                    Need inspiration? Try an example:
-                  </FieldDescription>
                   <div className="flex flex-wrap gap-1.5 pt-1">
+                    <FieldDescription className="w-full">Try an example</FieldDescription>
                     {EXAMPLE_IDEAS.map((idea) => (
                       <Button
                         key={idea.name}
@@ -205,17 +195,16 @@ export function CreateAppView({
                   </div>
                 </Field>
 
-                {/* Optional Connected Services (compact button + chips) */}
                 {connectableMcps.length > 0 && (
                   <div className="space-y-2.5 rounded-2xl border bg-muted/25 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="space-y-0.5">
                         <p className="text-sm font-medium">
-                          Connect existing company services{' '}
+                          Services to use{' '}
                           <span className="font-normal text-muted-foreground">(optional)</span>
                         </p>
                         <p className="text-xs text-muted-foreground">
-                          Let your new app read or combine data from approved internal MCP services.
+                          Selecting a service does not grant access.
                         </p>
                       </div>
                       <Button
@@ -225,7 +214,7 @@ export function CreateAppView({
                         onClick={() => setPickerOpen(true)}
                       >
                         <Plus className="size-3.5" />
-                        {connectedMcps.length > 0 ? 'Edit services' : 'Connect services'}
+                        {connectedMcps.length > 0 ? 'Edit services' : 'Select services'}
                       </Button>
                     </div>
 
@@ -257,19 +246,16 @@ export function CreateAppView({
                   </div>
                 )}
 
-                <label className="flex cursor-pointer items-start gap-2.5 text-sm">
-                  <Checkbox
-                    checked={registerDraft}
-                    onCheckedChange={(checked) => setRegisterDraft(Boolean(checked))}
-                    className="mt-0.5"
-                  />
-                  <span className="space-y-0.5">
-                    <span className="block font-medium">Reserve private draft in the catalog</span>
-                    <span className="block text-xs text-muted-foreground">
-                      You own the app and get admin rights. A Hub admin can activate it privately or publish it for your team.
-                    </span>
-                  </span>
-                </label>
+                {canCreateInfrastructure && (
+                  <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                    <Switch
+                      checked={infrastructure}
+                      disabled={busy}
+                      onCheckedChange={(checked) => setInfrastructure(checked === true)}
+                    />
+                    Infrastructure App
+                  </label>
+                )}
 
                 {error && (
                   <Alert variant="destructive">
@@ -285,8 +271,7 @@ export function CreateAppView({
                     type="submit"
                     disabled={busy || !name.trim() || !description.trim()}
                   >
-                    <Terminal className="size-4" />
-                    {busy ? 'Generating…' : 'Generate Starter Prompt'}
+                    {busy ? 'Generating…' : 'Create prompt'}
                   </Button>
                 </div>
               </form>
@@ -314,19 +299,19 @@ export function CreateAppView({
               <div>
                 <p className="font-semibold text-foreground">1. Copy prompt</p>
                 <p className="mt-0.5 text-muted-foreground">
-                  Includes company auth, MCP setup, and landing page defaults.
+                  Use the prompt above to start locally.
                 </p>
               </div>
               <div>
-                <p className="font-semibold text-foreground">2. Paste in Claude Code</p>
+                <p className="font-semibold text-foreground">2. Use Claude Code or Codex</p>
                 <p className="mt-0.5 text-muted-foreground">
-                  Claude scaffolds, tests, and prepares your app locally.
+                  Try the app and refine it.
                 </p>
               </div>
               <div>
-                <p className="font-semibold text-foreground">3. Publish when ready</p>
+                <p className="font-semibold text-foreground">3. Submit for review</p>
                 <p className="mt-0.5 text-muted-foreground">
-                  Share with your team or request org-wide verification in the Hub.
+                  Ask your agent to prepare the full app and open a pull request when ready.
                 </p>
               </div>
             </div>
@@ -338,6 +323,7 @@ export function CreateAppView({
                 size="sm"
                 onClick={() => {
                   setResult(null)
+                  setInfrastructure(false)
                   setName('')
                   setDescription('')
                   setConnectedMcps([])
@@ -369,10 +355,9 @@ export function CreateAppView({
       <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Connect existing services</DialogTitle>
+            <DialogTitle>Select services</DialogTitle>
             <DialogDescription>
-              Select approved MCP services your new app should talk to. Calls always go through{' '}
-              <code className="font-mono">/mcp</code> with user permissions.
+              You can request access separately.
             </DialogDescription>
           </DialogHeader>
 
@@ -422,6 +407,7 @@ export function CreateAppView({
                     <button
                       key={app.slug}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => toggleMcp(app.slug)}
                       className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-colors ${
                         selected

@@ -1,9 +1,9 @@
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use crate::kit::members::{InviteInfo, Member};
+use crate::kit::members::{InviteInfo, Role};
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, sqlx::FromRow)]
 pub struct AppRecord {
     pub slug: String,
     pub name: String,
@@ -31,8 +31,10 @@ pub struct AppRecord {
     pub created_at: String,
     pub updated_at: String,
     /// Effective role of the current caller for this app (if any).
+    #[sqlx(skip)]
     pub my_role: Option<String>,
     /// Whether the caller has an effective role.
+    #[sqlx(skip)]
     pub has_access: bool,
 }
 
@@ -61,12 +63,16 @@ pub struct AppSummary {
 
 #[derive(Serialize, JsonSchema)]
 pub struct AppsList {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<MySetupResult>,
     pub apps: Vec<AppSummary>,
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct AppDetail {
     pub app: AppRecord,
+    /// Visible only to the owner and Hub admins.
+    pub development: Option<Development>,
     pub install_commands: Option<InstallCommands>,
 }
 
@@ -81,6 +87,9 @@ pub struct InstallCommands {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct AppsListParams {
+    /// Also return the complete personal setup from the same catalog snapshot.
+    #[serde(default)]
+    pub include_setup: bool,
     /// Optional filter: `private` or `public`.
     pub visibility: Option<String>,
     /// Optional filter: `mcp`, `webapp`, `claude-app`, or `external-mcp`.
@@ -159,11 +168,12 @@ pub struct BundleAppMapping {
     pub role: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, sqlx::FromRow)]
 pub struct Bundle {
     pub slug: String,
     pub name: String,
     pub description: String,
+    #[sqlx(json)]
     pub apps: Vec<BundleAppMapping>,
     pub updated_at: String,
 }
@@ -246,7 +256,7 @@ pub struct AccessRequestCreateParams {
     pub requester_label: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, sqlx::FromRow)]
 pub struct AccessRequest {
     pub id: String,
     pub iss: String,
@@ -299,17 +309,60 @@ pub struct MySetupResult {
     pub iss: String,
     pub sub: String,
     pub hub_role: Option<String>,
+    pub can_create_infrastructure: bool,
     pub bundles: Vec<String>,
     pub accessible_apps: Vec<SetupEntry>,
     pub requestable_apps: Vec<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AppMode {
+    Business,
+    Infrastructure,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Draft,
+    InReview,
+    ChangesRequested,
+    Merged,
+    DeploymentFailed,
+    Deployed,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct Development {
+    pub mode: AppMode,
+    pub connected_mcps: Vec<String>,
+    pub stage: Stage,
+    pub pull_request: Option<String>,
+    /// Last successfully deployed version, including during later reviews.
+    pub deployed_revision: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DevelopmentUpdate {
+    pub slug: String,
+    /// Owners submit in_review. Only Hub admins can report other outcomes.
+    pub stage: Stage,
+    /// Exact HTTPS pull request URL without credentials or query parameters.
+    pub pull_request: String,
+    /// Required for deployed. Full Git commit hash.
+    pub revision: Option<String>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 pub struct CreateAppPromptParams {
+    /// business starts with a local mock UI. infrastructure builds the service immediately.
+    /// Infrastructure requires a Hub admin or the mstack-infrastructure bundle.
+    pub mode: Option<AppMode>,
     /// Primary catalog kind (`mcp` | `webapp`). Optional when `components` is provided.
     #[serde(default)]
     pub kind: Option<String>,
-    /// Multi-select components: any combination of `mcp`, `internal-app`, and `website` (legacy aliases `webapp` and `claude-app` are also accepted).
+    /// Legacy clients without a mode can combine mcp, internal-app and website. MCP always includes internal-app.
     #[serde(default)]
     pub components: Vec<String>,
     pub name: String,
@@ -377,10 +430,14 @@ pub struct MemberRevokeParams {
     pub sub: String,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Serialize, JsonSchema, sqlx::FromRow)]
 pub struct HubMember {
-    #[serde(flatten)]
-    pub member: Member,
+    pub iss: String,
+    pub sub: String,
+    #[schemars(with = "Role")]
+    pub role: String,
+    pub label: String,
+    pub created_at: String,
     pub suspended: bool,
 }
 
@@ -388,12 +445,6 @@ pub struct HubMember {
 pub struct MembersResult {
     pub members: Vec<HubMember>,
     pub invites: Vec<InviteInfo>,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct BackupResult {
-    pub path: String,
-    pub size_bytes: u64,
 }
 
 #[derive(Serialize, JsonSchema)]

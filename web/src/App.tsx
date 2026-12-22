@@ -8,7 +8,7 @@ import {
   getHubConfig,
   isMockMode,
   logout,
-  mcpCall,
+  loadCatalog,
   ToolError,
 } from '@/api/client'
 import {
@@ -39,14 +39,7 @@ async function loadBootstrap(): Promise<HubBootstrap> {
   const token = await getAccessToken()
   if (!token) return { state: 'signed_out' }
   try {
-    const [setup, listed, reqRes] = await Promise.all([
-      mcpCall<MySetupResult>('my_setup'),
-      mcpCall<{ apps: AppSummary[] }>('apps_list'),
-      mcpCall<{ requests: AccessRequest[] }>('access_requests_list').catch(() => ({
-        requests: [] as AccessRequest[],
-      })),
-    ])
-    return { state: 'ready', setup, apps: listed.apps, requests: reqRes.requests }
+    return { state: 'ready', ...await loadCatalog() }
   } catch (err) {
     if (err instanceof ToolError) {
       return { state: err.status === 401 ? 'signed_out' : 'needs_invite' }

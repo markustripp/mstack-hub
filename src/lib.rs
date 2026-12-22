@@ -19,9 +19,6 @@ pub const MIGRATIONS: &[&str] = &[
     events::MIGRATION_SQL,
     members::MIGRATION_SQL,
     hub::MIGRATION_SQL,
-    hub::MIGRATION_USAGE_SQL,
-    hub::MIGRATION_OWNERS_SQL,
-    "ALTER TABLE members ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Single-tenant HTTP + MCP router:
