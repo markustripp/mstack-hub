@@ -498,18 +498,18 @@ impl Hub {
                 let tagline = params.tagline.trim().to_string();
 
                 db::transaction(&conn, internal, || async {
-                    let current = load_app(&conn, &slug).await.map_err(internal)?;
+                    let current = load_app(&conn, &slug).await?;
                     if current.is_none() {
                         require_active_member(&conn, &caller.iss, &caller.sub).await?;
                     }
                     if !is_admin {
                         if visibility == "public" || current.as_ref().is_some_and(|app| !app.private_owner(caller)) {
-                            return Err(refused("Only Hub admins can edit public apps or another user's draft."));
+                            return Err(refused("Only Hub admins can edit public apps or another user's draft.").into());
                         }
                         // A self-declared URL must never mint an admin token for another service.
                         if status == "live" && !current.as_ref().is_some_and(|app|
                             app.status == "live" && app.mcp_resource == mcp_resource && app.health_url == health_url && app.kind == params.kind) {
-                            return Err(refused("Save as a draft. A Hub admin must activate the resource."));
+                            return Err(refused("Save as a draft. A Hub admin must activate the resource.").into());
                         }
                     }
                     if status == "live" && params.kind == "mcp" {
@@ -557,16 +557,14 @@ impl Hub {
                             caller.iss.as_str(),
                         ),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     members::audit(
                         &conn,
                         &caller.sub,
                         "app_upsert",
                         json!({ "slug": slug, "kind": params.kind, "visibility": visibility, "status": status }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     events::emit(
                         &conn,
                         &self.base_url,
@@ -574,8 +572,7 @@ impl Hub {
                         Some(&caller.sub),
                         json!({ "slug": slug, "kind": params.kind, "visibility": visibility, "status": status }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -649,17 +646,15 @@ impl Hub {
                             existing.health_url.as_str(),
                         ),
                     )
-                    .await
-                    .map_err(internal)?;
-                    if changed != 1 { return Err(refused("App changed. Review it before publishing.")); }
+                    .await?;
+                    if changed != 1 { return Err(refused("App changed. Review it before publishing.").into()); }
                     members::audit(
                         &conn,
                         &caller.sub,
                         "app_publish",
                         json!({ "slug": params.slug, "visibility": params.visibility, "status": next_status }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     events::emit(
                         &conn,
                         &self.base_url,
@@ -667,8 +662,7 @@ impl Hub {
                         Some(&caller.sub),
                         json!({ "slug": params.slug, "visibility": params.visibility, "status": next_status }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -706,31 +700,31 @@ impl Hub {
             let sub = params.sub.trim();
             let conn = self.db.connect().map_err(internal)?;
             db::transaction(&conn, internal, || async {
-                let app = load_app(&conn, &params.slug).await.map_err(internal)?
+                let app = load_app(&conn, &params.slug).await?
                     .ok_or_else(|| refused("App not found."))?;
                 if !is_admin && !app.owned_by(caller) {
-                    return Err(refused("Only the current owner or a Hub admin can transfer this app."));
+                    return Err(refused("Only the current owner or a Hub admin can transfer this app.").into());
                 }
                 require_active_member(&conn, &caller.iss, &caller.sub).await?;
                 if app.has_owner(iss, sub) {
-                    return Err(refused("This member already owns the app."));
+                    return Err(refused("This member already owns the app.").into());
                 }
                 require_active_member(&conn, iss, sub).await?;
                 if app.kind != "external-mcp" && conn.query(
                     "SELECT 1 FROM grants WHERE app_slug=?1 AND iss=?2 AND sub=?3 AND effect='deny' AND (expires_at IS NULL OR expires_at>?4)",
                     (app.slug.as_str(), iss, sub, Utc::now().to_rfc3339()),
-                ).await.map_err(internal)?.next().await.map_err(internal)?.is_some() {
-                    return Err(refused("Access is denied for this member. A Hub admin must review the denial first."));
+                ).await?.next().await?.is_some() {
+                    return Err(refused("Access is denied for this member. A Hub admin must review the denial first.").into());
                 }
                 conn.execute(
                     "UPDATE apps SET owner_iss=?1,owner_sub=?2,updated_at=?3 WHERE slug=?4",
                     (iss, sub, Utc::now().to_rfc3339(), app.slug.as_str()),
-                ).await.map_err(internal)?;
+                ).await?;
                 members::audit(&conn, &caller.sub, "app_transfer_ownership", json!({
                     "slug": app.slug, "actor_iss": caller.iss,
                     "from": {"iss": app.owner_iss, "sub": app.owner_sub},
                     "to": {"iss": iss, "sub": sub}
-                })).await.map_err(internal)?;
+                })).await?;
                 Ok(Json(OkResult { ok: true }))
             }).await
         }).await
@@ -754,42 +748,38 @@ impl Hub {
             .run(async {
                 let conn = self.db.connect().map_err(internal)?;
                 db::transaction(&conn, internal, || async {
-                    let Some(existing) = load_app(&conn, &params.slug).await.map_err(internal)? else {
-                        return Err(refused(format!("App '{}' not found.", params.slug)));
+                    let Some(existing) = load_app(&conn, &params.slug).await? else {
+                        return Err(refused(format!("App '{}' not found.", params.slug)).into());
                     };
                     if !is_admin
                         && !existing.private_owner(caller)
                     {
-                        return Err(refused("Only hub admins can delete public apps."));
+                        return Err(refused("Only hub admins can delete public apps.").into());
                     }
 
                     conn.execute(
                         "DELETE FROM bundle_apps WHERE app_slug = ?1",
                         [params.slug.as_str()],
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     conn.execute(
                         "DELETE FROM grants WHERE app_slug = ?1",
                         [params.slug.as_str()],
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     conn.execute(
                         "UPDATE access_requests SET status = 'denied', resolved_by = ?2, resolved_at = ?3, resolution_note = 'App deleted' WHERE app_slug = ?1 AND status = 'pending'",
                         (params.slug.as_str(), caller.sub.as_str(), Utc::now().to_rfc3339()),
-                    ).await.map_err(internal)?;
+                    ).await?;
                     conn.execute("DELETE FROM apps WHERE slug = ?1", [params.slug.as_str()])
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     members::audit(
                         &conn,
                         &caller.sub,
                         "app_delete",
                         json!({ "slug": params.slug }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -963,8 +953,7 @@ impl Hub {
                                     caller.iss.as_str(),
                                 ),
                             )
-                            .await
-                            .map_err(internal)?;
+                            .await?;
                             Ok(())
                         }).await?;
                         registered_draft = true;
@@ -1097,8 +1086,7 @@ impl Hub {
                             now.as_str(),
                         ),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     events::emit(
                         &conn,
                         &self.base_url,
@@ -1111,8 +1099,7 @@ impl Hub {
                             "requester_label": label,
                         }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -1254,13 +1241,13 @@ impl Hub {
                 let note = params.note.trim().to_string();
 
                 db::transaction(&conn, internal, || async {
-                    let app = load_app(&conn, &app_slug).await.map_err(internal)?
+                    let app = load_app(&conn, &app_slug).await?
                         .ok_or_else(|| refused("App not found."))?;
                     authorize_access_request_resolution(
                         is_admin, &app.owner_iss, &app.owner_sub, &caller.iss, &caller.sub, &iss, &sub,
                     )?;
                     if new_status == "approved" && app.owner_admin(&iss, &sub) {
-                        return Err(refused("The app owner already has admin access."));
+                        return Err(refused("The app owner already has admin access.").into());
                     }
                     let changed = conn.execute(
                         "UPDATE access_requests SET status = ?1, resolved_by = ?2, resolved_at = ?3, resolution_note = ?4 \
@@ -1273,11 +1260,10 @@ impl Hub {
                             req_id.as_str(),
                         ),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
 
                     if changed != 1 {
-                        return Err(refused("Access request is no longer pending."));
+                        return Err(refused("Access request is no longer pending.").into());
                     }
 
                     if new_status == "approved" {
@@ -1298,8 +1284,7 @@ impl Hub {
                                 caller.sub.as_str(),
                             ),
                         )
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     }
 
                     members::audit(
@@ -1315,8 +1300,7 @@ impl Hub {
                             "expires_at": expires_at,
                         }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
 
                     events::emit(
                         &conn,
@@ -1331,8 +1315,7 @@ impl Hub {
                             "role": requested_role,
                         }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -1435,20 +1418,17 @@ impl Hub {
                             now.as_str(),
                         ),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
 
                     conn.execute("DELETE FROM bundle_apps WHERE bundle_slug = ?1", [slug.as_str()])
-                        .await
-                        .map_err(internal)?;
+                        .await?;
 
                     for mapping in &params.apps {
                         conn.execute(
                             "INSERT INTO bundle_apps (bundle_slug, app_slug, role) VALUES (?1, ?2, ?3)",
                             (slug.as_str(), mapping.app_slug.as_str(), mapping.role.trim()),
                         )
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     }
 
                     members::audit(
@@ -1457,8 +1437,7 @@ impl Hub {
                         "bundle_upsert",
                         json!({ "slug": slug, "app_count": params.apps.len() }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -1494,34 +1473,29 @@ impl Hub {
                         "DELETE FROM bundle_apps WHERE bundle_slug = ?1",
                         [params.slug.as_str()],
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     conn.execute(
                         "DELETE FROM user_bundles WHERE bundle_slug = ?1",
                         [params.slug.as_str()],
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     conn.execute(
                         "DELETE FROM invite_bundles WHERE bundle_slug = ?1",
                         [params.slug.as_str()],
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     conn.execute(
                         "DELETE FROM bundles WHERE slug = ?1",
                         [params.slug.as_str()],
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     members::audit(
                         &conn,
                         &caller.sub,
                         "bundle_delete",
                         json!({ "slug": params.slug }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -1573,16 +1547,14 @@ impl Hub {
                         "DELETE FROM user_bundles WHERE iss = ?1 AND sub = ?2",
                         (iss.as_str(), sub.as_str()),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
 
                     for b in &bundles {
                         conn.execute(
                             "INSERT INTO user_bundles (iss, sub, bundle_slug, label, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                             (iss.as_str(), sub.as_str(), b.as_str(), label.as_str(), now.as_str()),
                         )
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     }
 
                     members::audit(
@@ -1591,8 +1563,7 @@ impl Hub {
                         "user_bundles_set",
                         json!({ "iss": iss, "sub": sub, "bundles": bundles }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -1683,8 +1654,7 @@ impl Hub {
                             caller.sub.as_str(),
                         ),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     members::audit(
                         &conn,
                         &caller.sub,
@@ -1698,8 +1668,7 @@ impl Hub {
                             "expires_at": expires_at,
                         }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -1744,16 +1713,14 @@ impl Hub {
                         "DELETE FROM grants WHERE iss = ?1 AND sub = ?2 AND app_slug = ?3",
                         (iss.as_str(), params.sub.as_str(), params.app_slug.as_str()),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     members::audit(
                         &conn,
                         &caller.sub,
                         "grant_revoke",
                         json!({ "iss": iss, "sub": params.sub, "app_slug": params.app_slug }),
                     )
-                    .await
-                    .map_err(internal)?;
+                    .await?;
                     Ok(())
                 })
                 .await?;
@@ -1833,15 +1800,13 @@ impl Hub {
                 let (invite, token) = db::transaction(&conn, internal, || async {
                     let (info, raw_token) =
                         members::create_invite(&conn, role, &params.label, ttl, &caller.sub)
-                            .await
-                            .map_err(internal)?;
+                            .await?;
                     for b in &bundles {
                         conn.execute(
                             "INSERT INTO invite_bundles (invite_id, bundle_slug) VALUES (?1, ?2)",
                             (info.id.as_str(), b.as_str()),
                         )
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     }
                     Ok((info, raw_token))
                 })
@@ -1883,17 +1848,15 @@ impl Hub {
                         "SELECT id FROM invites WHERE token_hash = ?1 AND redeemed_at IS NULL",
                         [token_hash.as_str()],
                     )
-                    .await
-                    .map_err(internal)?;
-                let invite_id: Option<String> = match id_rows.next().await.map_err(internal)? {
-                    Some(row) => Some(row.get(0).map_err(internal)?),
+                    .await?;
+                let invite_id: Option<String> = match id_rows.next().await? {
+                    Some(row) => Some(row.get(0)?),
                     None => None,
                 };
                 drop(id_rows);
 
                 let Some(member) = members::redeem_invite(&conn, caller, &params.token)
-                    .await
-                    .map_err(internal)?
+                    .await?
                 else {
                     return Ok(None);
                 };
@@ -1905,10 +1868,9 @@ impl Hub {
                             "SELECT bundle_slug FROM invite_bundles WHERE invite_id = ?1 ORDER BY bundle_slug",
                             [id.as_str()],
                         )
-                        .await
-                        .map_err(internal)?;
-                    while let Some(row) = b_rows.next().await.map_err(internal)? {
-                        attached.push(row.get::<String>(0).map_err(internal)?);
+                        .await?;
+                    while let Some(row) = b_rows.next().await? {
+                        attached.push(row.get::<String>(0)?);
                     }
                     drop(b_rows);
 
@@ -1925,8 +1887,7 @@ impl Hub {
                                 now.as_str(),
                             ),
                         )
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     }
                 }
 
@@ -1968,11 +1929,8 @@ impl Hub {
                         "DELETE FROM invite_bundles WHERE invite_id = ?1",
                         [params.id.as_str()],
                     )
-                    .await
-                    .map_err(internal)?;
-                    members::revoke_invite(&conn, &params.id, &caller.sub)
-                        .await
-                        .map_err(internal)
+                    .await?;
+                    members::revoke_invite(&conn, &params.id, &caller.sub).await
                 })
                 .await?;
                 if !revoked {
@@ -2016,10 +1974,9 @@ impl Hub {
                             "UPDATE members SET suspended=?1 WHERE iss=?2 AND sub=?3",
                             (i64::from(params.suspended), iss, sub),
                         )
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     if changed != 1 {
-                        return Err(refused("Member not found."));
+                        return Err(refused("Member not found.").into());
                     }
                     members::audit(&conn, &caller.sub, "member_suspend", json!({
                     "actor_iss": caller.iss, "iss": iss, "sub": sub, "suspended": params.suspended
@@ -2059,46 +2016,43 @@ impl Hub {
                     let mut owners = conn.query(
                         "SELECT slug FROM apps WHERE owner_iss = ?1 AND owner_sub = ?2 ORDER BY slug",
                         (iss.as_str(), params.sub.as_str()),
-                    ).await.map_err(internal)?;
+                    ).await?;
                     let mut slugs = Vec::new();
-                    while let Some(row) = owners.next().await.map_err(internal)? {
-                        slugs.push(row.get::<String>(0).map_err(internal)?);
+                    while let Some(row) = owners.next().await? {
+                        slugs.push(row.get::<String>(0)?);
                     }
                     drop(owners);
                     if !slugs.is_empty() {
-                        return Err(refused(format!("Transfer ownership first: {}. For immediate suspension use member_suspend.", slugs.join(", "))));
+                        return Err(refused(format!("Transfer ownership first: {}. For immediate suspension use member_suspend.", slugs.join(", "))).into());
                     }
                     if caller.iss == iss && caller.sub == params.sub {
                         let mut others = conn.query(
                             "SELECT sub,iss FROM members WHERE role='admin' AND suspended=0 AND NOT (iss=?1 AND sub=?2) LIMIT 1",
                             (iss.as_str(), params.sub.as_str()),
-                        ).await.map_err(internal)?;
-                        let Some(other) = others.next().await.map_err(internal)? else {
+                        ).await?;
+                        let Some(other) = others.next().await? else {
                             return Ok(MemberUpdate::LastAdmin);
                         };
                         drop(others);
-                        require_active_member(&conn, &other.get::<String>(1).map_err(internal)?, &other.get::<String>(0).map_err(internal)?).await?;
+                        require_active_member(&conn, &other.get::<String>(1)?, &other.get::<String>(0)?).await?;
                     }
                     let res = members::revoke_member(&conn, &iss, &params.sub, &caller.sub)
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     if res == MemberUpdate::Updated {
                         conn.execute(
                             "UPDATE access_requests SET status = 'denied', resolved_by = ?3, resolved_at = ?4, resolution_note = 'Membership revoked' WHERE iss = ?1 AND sub = ?2 AND status = 'pending'",
                             (iss.as_str(), params.sub.as_str(), caller.sub.as_str(), Utc::now().to_rfc3339()),
-                        ).await.map_err(internal)?;
+                        ).await?;
                         conn.execute(
                             "DELETE FROM user_bundles WHERE iss = ?1 AND sub = ?2",
                             (iss.as_str(), params.sub.as_str()),
                         )
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                         conn.execute(
                             "DELETE FROM grants WHERE iss = ?1 AND sub = ?2",
                             (iss.as_str(), params.sub.as_str()),
                         )
-                        .await
-                        .map_err(internal)?;
+                        .await?;
                     }
                     Ok(res)
                 })
