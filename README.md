@@ -9,6 +9,7 @@
 ## Why mstack-hub?
 
 - **One catalog for people and agents.** List internal MCP services, web apps, public websites, and external SaaS MCPs in one place — with live health checks and ready-to-use setup instructions (`my_setup`).
+- **EU data sovereignty & full ownership.** Run the Hub, Auth, apps, and PostgreSQL entirely in your own EU or on-premise environment — built for GDPR and independence from the US CLOUD Act. Combine with self-hosted or EU AI inference (e.g. Hetzner in Germany) so company data never leaves your servers.
 - **Safe rollout from idea to production.** Anyone can prototype an app as a private draft; admins review the PR, endpoints, and migrations before publishing it company-wide.
 - **Central roles, direct traffic.** The Hub manages ownership, approvals, and team role bundles. Better Auth queries the Hub when issuing tokens, and clients call services directly — the Hub never proxies tool traffic.
 - **Lean & self-hosted.** Runs as a single Rust container + Vite UI on Uncloud with its own PostgreSQL 19 database and zero PII.
