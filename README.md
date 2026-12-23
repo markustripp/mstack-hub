@@ -1,6 +1,16 @@
 # mstack Hub
 
+Give teams one place to find the services they can use in a web app, a conversation or an automated workflow. A person and their AI assistant can both find the image rights service and check whether a photo is licensed for print. The service decides what the caller can see.
+
+[![AI Architecture. People and triggers use apps, AI assistants and workflows to call internal and external MCP services.](docs/ai-architecture.svg)](docs/ai-architecture.svg)
+
+## How the Hub works
+
 An internal app catalog for people and AI agents. Members find services, request access and get connection instructions.
+
+[![Auth and Hub use separate databases in one PostgreSQL 19 instance. The apps database holds a schema per service.](docs/mstack-hub.svg)](docs/mstack-hub.svg)
+
+[All architecture diagrams](https://mstack.mext.at/#architecture) · [Download the Excalidraw source](https://mstack.mext.at/diagrams/ai-architecture.excalidraw)
 
 ## Design
 
@@ -20,7 +30,7 @@ An internal app catalog for people and AI agents. Members find services, request
 
 **Create an App** on the home page opens one form. Each new app starts as a private draft. Copy the prompt into Claude Code or Codex with the mstack checkout available. The prototype uses synthetic data.
 
-In **Create an App**, check **Infrastructure App** to start a Rust MCP service directly. Every app includes a web interface, even if it only explains how to connect to Claude. Hub admins have access by default. To enable it for an editor, create the reserved `mstack-infrastructure` bundle once with `bundle_upsert` and an empty `apps` list. Assign it using `user_bundles_set` or an invitation. Preserve existing assignments when replacing a user's bundles. Remove the bundle from the user to revoke access. This controls service prompts only. It grants no deployment rights or access to service data.
+Turn on **Infrastructure App** to start a Rust MCP service directly. Every app includes a web interface, even if it only explains how to connect to Claude. Hub admins have access by default. To enable it for an editor, create the reserved `mstack-infrastructure` bundle once with `bundle_upsert` and an empty `apps` list. Assign it using `user_bundles_set` or an invitation. Preserve existing assignments when replacing a user's bundles. Remove the bundle from the user to revoke access. This controls service prompts only. It grants no deployment rights or access to service data.
 
 For drafts created with an explicit `mode`, the owner and Hub admins can see planned services, review status and the last deployed commit in App Details. The owner submits a pull request link. A Hub admin records review and deployment outcomes in the UI or through [app_development_update](skills/builder/SKILL.md). Verify checks in the linked pull request. The Hub does not poll Git or execute deployments.
 
@@ -30,22 +40,22 @@ A new review leaves the current version and access unchanged. Activation and com
 
 Use adjacent checkouts of `mstack` and `mstack-hub`, plus a local PostgreSQL 19 container in Docker with separate databases for Auth and Hub. From the Hub root, start Auth in one terminal with Node.js 26 (`pg`) and its `DATABASE_URL`. Without a mail provider, the local sign-in link appears in the Auth log. Keep it private.
 
-Use separate URLs for each service. Run migrations with the deployment login before startup (`node server.mjs --migrate` for Auth and `cargo run -- --migrate` for Rust). Switch to the runtime login for normal use. In a disposable local database only, `MSTACK_ALLOW_DDL=1` permits running with a schema owner after migration.
+Set `AUTH_MIGRATION_URL`, `AUTH_DATABASE_URL`, `HUB_MIGRATION_URL` and `HUB_DATABASE_URL` in the corresponding terminals. Run migrations with the deployment login before startup (`node server.mjs --migrate` for Auth and `cargo run -- --migrate` for Rust). Switch to the runtime login for normal use. In a disposable local database only, `MSTACK_ALLOW_DDL=1` permits running with a schema owner after migration.
 
 ```bash
 cd ../mstack/services/auth
 npm ci
 (cd web && npm ci && npm run build)
-DATABASE_URL=postgres://<auth-deployment-url> node server.mjs --migrate
-DATABASE_URL=postgres://<auth-db-url> BETTER_AUTH_SECRET="$(openssl rand -hex 32)" MCP_RESOURCES=http://localhost:3080/mcp node server.mjs
+DATABASE_URL="$AUTH_MIGRATION_URL" node server.mjs --migrate
+DATABASE_URL="$AUTH_DATABASE_URL" BETTER_AUTH_SECRET="$(openssl rand -hex 32)" MCP_RESOURCES=http://localhost:3080/mcp node server.mjs
 ```
 
-In a second terminal at the Hub root, set `DATABASE_URL` to the Hub database, build the UI and start the Hub. Optionally run `cargo run -- seed seed.example.json` before the first start.
+In a second terminal at the Hub root, set `DATABASE_URL` to the Hub database, build the UI and start the Hub. Optionally run `DATABASE_URL="$HUB_DATABASE_URL" cargo run -- seed seed.example.json` after migration and before the first start.
 
 ```bash
 (cd web && npm ci && npm run build)
-DATABASE_URL=postgres://<hub-deployment-url> cargo run -- --migrate
-DATABASE_URL=postgres://<hub-db-url> cargo run -- serve
+DATABASE_URL="$HUB_MIGRATION_URL" cargo run -- --migrate
+DATABASE_URL="$HUB_DATABASE_URL" cargo run -- serve
 ```
 
 Open [localhost:3080](http://localhost:3080) and sign in. On first startup without an admin, the Hub writes a one-time invitation to `data/bootstrap-invite.txt`. Redeem it within 24 hours. Run `node scripts/smoke.mjs http://localhost:3080/mcp` in another terminal to check the public endpoints.
