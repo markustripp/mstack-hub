@@ -5,6 +5,7 @@ Single-tenant 1-container Rust MCP service + embedded Vite SPA built on `markust
 ## Rules
 
 - Prefer MCP standards and existing SDK and client features. Let clients search connected tools. Keep the Hub focused on finding services and managing access.
+- **Every consequential action must be attributable, explainable and verifiable.** Record the caller, authority, target and outcome. Workflows link the decision and approval to the actual effect. Keep secrets, personal details and raw prompts out of logs.
 - Prefer the simplest solution; keep `mstack-hub` a thin catalog, access, and onboarding service (no MCP traffic proxy, no container runtime/CI, no secrets vault, zero PII).
 - Keep `src/kit/*` aligned with `markustripp/mstack` (`mstack.json`).
 - Plain functions and structs; inline SQL next to its use; SQLx transactions (`catalog_write(&db)`) for multi-statement writes; start tool handlers via `audit::begin(...)`; no `unwrap()`/`expect()`/`panic!`/`todo!` outside tests (enforced by `[lints.clippy]` + `clippy.toml`).

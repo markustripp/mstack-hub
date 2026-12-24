@@ -11,6 +11,7 @@
 - **One catalog for people and agents.** List internal MCP services, web apps, public websites, and external SaaS MCPs in one place — with live health checks and ready-to-use setup instructions (`my_setup`).
 - **EU data sovereignty & full ownership.** Run the Hub, Auth, apps, and PostgreSQL entirely in your own EU or on-premise environment — built for GDPR and independence from the US CLOUD Act. Combine with self-hosted or EU AI inference (e.g. Hetzner in Germany) so company data never leaves your servers.
 - **Safe rollout from idea to production.** Anyone can prototype an app as a private draft; admins review the PR, endpoints, and migrations before publishing it company-wide.
+- **Every consequential action must be attributable, explainable and verifiable.** The Hub records access decisions. Each service is responsible for recording what it did.
 - **Central roles, direct traffic.** The Hub manages ownership, approvals, and team role bundles. Better Auth queries the Hub when issuing tokens, and clients call services directly — the Hub never proxies tool traffic.
 - **Lean & self-hosted.** Runs as a single Rust container + Vite UI on Uncloud with its own PostgreSQL 19 database and zero PII.
 
@@ -28,7 +29,7 @@
 
 [![Deploy, CI & Security: Git PR to GitHub CI, Uncloud deployment with migrations, and continuous security updates.](docs/deploy-security.svg)](docs/deploy-security.svg)
 
-The Hub does not run builds or deploy containers itself. Apps ship through GitHub CI → GHCR → Uncloud (`--migrate` with the deploy role, then `uc deploy` with the runtime role), while daily CVE scans and `mstack-sync` keep dependencies and `src/kit/` patches current.
+The Hub does not run builds or deploy containers itself. Apps ship through GitHub CI → GHCR → Uncloud (`--migrate` with the deploy role, then `uc deploy` with the runtime role). [Daily checks](.github/workflows/security.yml) scan lockfiles and the published Hub image and compare copied modules with mstack. Review weekly Dependabot PRs and apply registry fixes with `mstack-sync`.
 
 [All architecture diagrams](https://mstack.mext.at/#architecture) · [Download Excalidraw source](https://mstack.mext.at/diagrams/ai-architecture.excalidraw)
 
