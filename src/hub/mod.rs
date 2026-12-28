@@ -9,7 +9,6 @@ use chrono::{Duration, Utc};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::{
-        common::Extension,
         skill_catalog::SkillCatalog,
         wrapper::{Json, Parameters},
     },
@@ -23,7 +22,7 @@ use uuid::Uuid;
 
 use crate::hub::types::*;
 use crate::kit::{
-    audit::{AccessKind, ApprovalMode, ToolCall},
+    audit::{AccessKind, ApprovalMode, AuditParts, ToolCall},
     auth::{self, Caller},
     db::Db,
     events,
@@ -318,7 +317,7 @@ impl Hub {
     )]
     async fn apps_list(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<AppsListParams>,
     ) -> Result<Json<AppsList>, ErrorData> {
         let access = self.access(&parts, "apps_list", AccessKind::Read).await?;
@@ -393,7 +392,7 @@ impl Hub {
     )]
     async fn app_get(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<SlugParams>,
     ) -> Result<Json<AppDetail>, ErrorData> {
         let access = self
@@ -444,7 +443,7 @@ impl Hub {
     )]
     async fn app_development_update(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<DevelopmentUpdate>,
     ) -> Result<Json<OkResult>, ErrorData> {
         let access = self
@@ -527,7 +526,7 @@ impl Hub {
     )]
     async fn app_upsert(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<AppUpsertParams>,
     ) -> Result<Json<AppRecord>, ErrorData> {
         let access = self
@@ -672,7 +671,7 @@ impl Hub {
     )]
     async fn app_publish(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<AppPublishParams>,
     ) -> Result<Json<AppRecord>, ErrorData> {
         let access = self
@@ -747,7 +746,7 @@ impl Hub {
     )]
     async fn app_transfer_ownership(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<TransferOwnershipParams>,
     ) -> Result<Json<OkResult>, ErrorData> {
         let access = self
@@ -809,7 +808,7 @@ impl Hub {
     )]
     async fn app_delete(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<SlugParams>,
     ) -> Result<Json<OkResult>, ErrorData> {
         let access = self
@@ -849,7 +848,7 @@ impl Hub {
     )]
     async fn my_setup(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
     ) -> Result<Json<MySetupResult>, ErrorData> {
         let access = self.access(&parts, "my_setup", AccessKind::Read).await?;
         access.require(Role::Editor, "view your setup")?;
@@ -870,7 +869,7 @@ impl Hub {
     )]
     async fn create_app_prompt(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<CreateAppPromptParams>,
     ) -> Result<Json<CreateAppPromptResult>, ErrorData> {
         let kind = if params.register_draft {
@@ -1019,7 +1018,7 @@ impl Hub {
     )]
     async fn app_keep_active(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<SlugParams>,
     ) -> Result<Json<AppRecord>, ErrorData> {
         let access = self
@@ -1061,7 +1060,7 @@ impl Hub {
     )]
     async fn access_request_create(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<AccessRequestCreateParams>,
     ) -> Result<Json<AccessRequest>, ErrorData> {
         let access = self
@@ -1140,7 +1139,7 @@ impl Hub {
     )]
     async fn access_requests_list(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<AccessRequestsListParams>,
     ) -> Result<Json<AccessRequestsList>, ErrorData> {
         let access = self
@@ -1176,7 +1175,7 @@ impl Hub {
     )]
     async fn access_request_resolve(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<AccessRequestResolveParams>,
     ) -> Result<Json<AccessRequest>, ErrorData> {
         let access = self
@@ -1284,7 +1283,7 @@ impl Hub {
     )]
     async fn bundles_list(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
     ) -> Result<Json<BundlesList>, ErrorData> {
         let access = self
             .access(&parts, "bundles_list", AccessKind::Read)
@@ -1303,7 +1302,7 @@ impl Hub {
     )]
     async fn bundle_upsert(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<BundleUpsertParams>,
     ) -> Result<Json<Bundle>, ErrorData> {
         let access = self
@@ -1372,7 +1371,7 @@ impl Hub {
     #[tool(description = "Delete a role bundle and remove its assignments. Admin only.")]
     async fn bundle_delete(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<SlugParams>,
     ) -> Result<Json<OkResult>, ErrorData> {
         let access = self
@@ -1404,7 +1403,7 @@ impl Hub {
     )]
     async fn user_bundles_set(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<UserBundlesSetParams>,
     ) -> Result<Json<UserBundlesResult>, ErrorData> {
         let access = self
@@ -1460,7 +1459,7 @@ impl Hub {
     )]
     async fn grant_set(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<GrantSetParams>,
     ) -> Result<Json<GrantResult>, ErrorData> {
         let access = self
@@ -1556,7 +1555,7 @@ impl Hub {
     )]
     async fn grant_revoke(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<GrantRevokeParams>,
     ) -> Result<Json<OkResult>, ErrorData> {
         let access = self
@@ -1598,7 +1597,7 @@ impl Hub {
     )]
     async fn members_list(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
     ) -> Result<Json<MembersResult>, ErrorData> {
         let access = self
             .access(&parts, "members_list", AccessKind::Read)
@@ -1622,7 +1621,7 @@ impl Hub {
     )]
     async fn invite_create(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<InviteCreateParams>,
     ) -> Result<Json<InviteCreated>, ErrorData> {
         let access = self
@@ -1669,7 +1668,7 @@ impl Hub {
     )]
     async fn invite_redeem(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<InviteRedeemParams>,
     ) -> Result<Json<InviteRedeemed>, ErrorData> {
         let access = self
@@ -1722,7 +1721,7 @@ impl Hub {
     #[tool(description = "Revoke an open (unredeemed) one-time invite by id. Admin only.")]
     async fn invite_revoke(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<InviteRevokeParams>,
     ) -> Result<Json<OkResult>, ErrorData> {
         let access = self
@@ -1751,7 +1750,7 @@ impl Hub {
     )]
     async fn member_suspend(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<MemberSuspensionParams>,
     ) -> Result<Json<OkResult>, ErrorData> {
         let access = self
@@ -1797,7 +1796,7 @@ impl Hub {
     )]
     async fn member_revoke(
         &self,
-        Extension(parts): Extension<Parts>,
+        AuditParts(parts): AuditParts,
         Parameters(params): Parameters<MemberRevokeParams>,
     ) -> Result<Json<OkResult>, ErrorData> {
         let access = self
@@ -2503,7 +2502,7 @@ mod tests {
                 client_id: None,
             });
             hub.access_request_resolve(
-                Extension(parts),
+                AuditParts(parts),
                 Parameters(AccessRequestResolveParams {
                     request_id: "req".into(),
                     decision: decision.into(),

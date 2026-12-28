@@ -1,6 +1,6 @@
 use super::*;
 
-fn caller(iss: &str, sub: &str) -> Extension<Parts> {
+fn caller(iss: &str, sub: &str) -> AuditParts {
     let (mut parts, _) = ::http::Request::new(()).into_parts();
     parts.extensions.insert(Caller {
         iss: iss.into(),
@@ -8,13 +8,13 @@ fn caller(iss: &str, sub: &str) -> Extension<Parts> {
         role: None,
         client_id: None,
     });
-    Extension(parts)
+    AuditParts(parts)
 }
 
-fn admin() -> Extension<Parts> {
+fn admin() -> AuditParts {
     caller("local", "root")
 }
-fn owner() -> Extension<Parts> {
+fn owner() -> AuditParts {
     caller("local", "maker")
 }
 
