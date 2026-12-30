@@ -19,6 +19,22 @@ pub const MIGRATIONS: &[&str] = &[
     events::MIGRATION_SQL,
     members::MIGRATION_SQL,
     hub::MIGRATION_SQL,
+    // Keep invite revocation atomic for Hub, CLI and rolling upgrades. Legacy
+    // invites lack an issuer, so invalidate those conservatively by subject.
+    "-- backward-compatible
+    ALTER TABLE invites ADD COLUMN created_by_iss TEXT;
+    DELETE FROM invites i WHERE redeemed_at IS NULL AND created_by NOT IN ('cli','bootstrap')
+        AND NOT EXISTS (SELECT 1 FROM members m WHERE m.sub=i.created_by AND m.role='admin' AND NOT m.suspended);
+    CREATE FUNCTION cancel_member_invites() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        IF TG_OP='DELETE' OR NEW.suspended OR NEW.role <> 'admin' THEN
+            DELETE FROM invites WHERE created_by=OLD.sub AND redeemed_at IS NULL
+                AND (created_by_iss=OLD.iss OR created_by_iss IS NULL);
+        END IF;
+        RETURN NULL;
+    END $$;
+    CREATE TRIGGER cancel_member_invites AFTER DELETE OR UPDATE OF role, suspended ON members
+        FOR EACH ROW EXECUTE FUNCTION cancel_member_invites();",
 ];
 
 /// Single-tenant HTTP + MCP router:

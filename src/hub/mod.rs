@@ -1655,6 +1655,11 @@ impl Hub {
 
                 let (invite, token) =
                     members::create_invite(conn, role, &params.label, ttl, &caller.sub).await?;
+                sqlx::query("UPDATE invites SET created_by_iss=$1 WHERE id=$2")
+                    .bind(&caller.iss)
+                    .bind(&invite.id)
+                    .execute(&mut *conn)
+                    .await?;
                 for b in &bundles {
                     sqlx::query(
                         "INSERT INTO invite_bundles (invite_id, bundle_slug) VALUES ($1, $2)",
@@ -1756,7 +1761,7 @@ impl Hub {
     }
 
     #[tool(
-        description = "Suspend or restore a member's Hub access and new app role claims. Keeps their apps and grants intact. Hub admins only."
+        description = "Suspend or restore a member's Hub access and new app role claims. Suspension cancels invitations they issued but keeps their apps and grants intact. Hub admins only."
     )]
     async fn member_suspend(
         &self,
@@ -1802,7 +1807,7 @@ impl Hub {
     }
 
     #[tool(
-        description = "Revoke a Hub member and clear their bundles and grants. Transfer their apps first. The last active admin is protected. Admin only."
+        description = "Revoke a Hub member and clear their bundles, grants and outstanding invitations. Transfer their apps first. The last active admin is protected. Admin only."
     )]
     async fn member_revoke(
         &self,

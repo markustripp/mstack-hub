@@ -517,3 +517,46 @@ async fn only_admin_can_approve_over_a_current_deny() -> Result<()> {
     assert_eq!(effect().await?, "allow");
     Ok(())
 }
+
+#[tokio::test]
+async fn losing_admin_access_cancels_only_the_issuers_open_invites() -> Result<()> {
+    let hub = fixture().await?;
+    for iss in ["local", "partner"] {
+        members::upsert_member(
+            &mut *hub.db.acquire().await?,
+            iss,
+            "extra",
+            Role::Admin,
+            "",
+            "test",
+        )
+        .await?;
+    }
+    let issue = |iss| {
+        hub.invite_create(
+            caller(iss, "extra"),
+            Parameters(InviteCreateParams {
+                role: "admin".into(),
+                label: String::new(),
+                ttl_hours: None,
+                bundles: vec![],
+            }),
+        )
+    };
+    let redeem = |token| {
+        hub.invite_redeem(
+            caller("local", "new"),
+            Parameters(InviteRedeemParams { token }),
+        )
+    };
+    let partner = issue("partner").await?.0;
+    let first = issue("local").await?.0;
+    let _ = hub.member_suspend(admin(), suspend("extra", true)).await?;
+    let _ = hub.member_suspend(admin(), suspend("extra", false)).await?;
+    assert!(redeem(first.token).await.is_err());
+    let second = issue("local").await?.0;
+    let _ = hub.member_revoke(admin(), revoke("extra")).await?;
+    assert!(redeem(second.token).await.is_err());
+    assert_eq!(redeem(partner.token).await?.0.role, "admin");
+    Ok(())
+}
