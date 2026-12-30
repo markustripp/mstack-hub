@@ -35,12 +35,12 @@ The Hub does not run builds or deploy containers itself. Apps ship through GitHu
 
 ## Run locally
 
-Requires adjacent checkouts of `mstack` and `mstack-hub`, Node.js 26, Rust, and a local PostgreSQL 19 container with `auth` and `hub` databases (`AUTH_MIGRATION_URL`, `AUTH_DATABASE_URL`, `HUB_MIGRATION_URL`, `HUB_DATABASE_URL`).
+Requires adjacent checkouts of `mstack` and `mstack-hub`, Node.js 26 LTS (26.15.1 or later), pnpm 12.18.0, Rust, and a local PostgreSQL 19 container with `auth` and `hub` databases (`AUTH_MIGRATION_URL`, `AUTH_DATABASE_URL`, `HUB_MIGRATION_URL`, `HUB_DATABASE_URL`).
 
 **1. Start Auth** (from `../mstack/services/auth`):
 
 ```bash
-npm ci && (cd web && npm ci && npm run build)
+pnpm install --frozen-lockfile && (cd web && pnpm install --frozen-lockfile && pnpm build)
 DATABASE_URL="$AUTH_MIGRATION_URL" node server.mjs --migrate
 DATABASE_URL="$AUTH_DATABASE_URL" BETTER_AUTH_SECRET="$(openssl rand -hex 32)" \
   MCP_RESOURCES=http://localhost:3080/mcp node server.mjs
@@ -49,7 +49,7 @@ DATABASE_URL="$AUTH_DATABASE_URL" BETTER_AUTH_SECRET="$(openssl rand -hex 32)" \
 **2. Start Hub** (from this repo):
 
 ```bash
-(cd web && npm ci && npm run build)
+(cd web && pnpm install --frozen-lockfile && pnpm build)
 DATABASE_URL="$HUB_MIGRATION_URL" cargo run -- --migrate
 DATABASE_URL="$HUB_DATABASE_URL" cargo run -- serve
 ```

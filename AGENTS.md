@@ -12,5 +12,5 @@ Single-tenant 1-container Rust MCP service + embedded Vite SPA built on `markust
 - Embedded UI in `web/`: Vite + React + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`, preset `luma`) + TanStack Query. Keep ESLint guardrails intact (no `useEffect` in UI components; all `fetch` calls isolated in `src/api/`).
 - Before a commit:
   - Rust: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && TEST_DATABASE_URL=<disposable-pg-url> cargo test`
-  - Web: `cd web && npm run lint && npm run typecheck && npm run build`
+  - Web: `cd web && pnpm lint && pnpm typecheck && pnpm build`
 - `node scripts/smoke.mjs [mcp-url]` must pass locally and after each deploy.

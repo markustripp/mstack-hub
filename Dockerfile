@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1.7
-FROM node:26-slim AS web
+FROM node:26.15.1-slim AS web
+RUN npm install -g pnpm@12.18.0
 WORKDIR /web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY web ./
-RUN npm run build
+RUN pnpm build
 
 FROM rust:1.100-bookworm AS build
 WORKDIR /app
