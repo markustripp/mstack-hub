@@ -1,3 +1,5 @@
+mod design;
+
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Result, bail};
@@ -156,13 +158,7 @@ async fn serve(db: Db, data_dir: PathBuf) -> Result<()> {
         app = app.merge(spa::auth_router(spa_auth));
     }
 
-    let theme_css = std::env::var("MSTACK_HUB_THEME_CSS")
-        .ok()
-        .or_else(|| std::env::var("MSTACK_THEME_CSS").ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    app = app.merge(spa::theme_router(theme_css));
+    app = app.merge(design::router()?);
 
     let hub_config_file = std::env::var("MSTACK_HUB_CONFIG_FILE")
         .ok()

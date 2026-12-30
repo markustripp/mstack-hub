@@ -12,7 +12,9 @@
 - **EU data sovereignty & full ownership.** Run the Hub, Auth, apps, and PostgreSQL entirely in your own EU or on-premise environment — built for GDPR and independence from the US CLOUD Act. Combine with self-hosted or EU AI inference (e.g. Hetzner in Germany) so company data never leaves your servers.
 - **Safe rollout from idea to production.** Anyone can prototype an app as a private draft; admins review the PR, endpoints, and migrations before publishing it company-wide.
 - **Every consequential action must be attributable, explainable and verifiable.** The Hub records access decisions. Each service is responsible for recording what it did.
-- **Central roles, direct traffic.** The Hub manages ownership, approvals, and team role bundles. Better Auth queries the Hub when issuing tokens, and clients call services directly — the Hub never proxies tool traffic.
+- **Simple, fast, secure.** mstack must remain fully functional without mstack-hub. The Hub simplifies discovery, configuration, access management and governance across multiple applications. Keep mstack-audit and agent frameworks optional.
+- **Build business capabilities independently of the agents that use them.** Web apps, AI clients and workflows can share the same MCP tools. Each service enforces its own business rules and permissions.
+- **Central roles, direct traffic.** The Hub manages ownership, approvals and team role bundles. Better Auth queries the Hub when issuing tokens. Clients call services directly without routing tool traffic through the Hub.
 - **Lean & self-hosted.** Runs as a single Rust container + Vite UI on Uncloud with its own PostgreSQL 19 database and zero PII.
 
 ## How it works
@@ -20,6 +22,7 @@
 [![mstack-hub on Uncloud: Hub, Auth, MCP services, and private PostgreSQL 19 inside Uncloud, with Next.js websites and External SaaS outside.](docs/mstack-hub.svg)](docs/mstack-hub.svg)
 
 1. **Draft:** Open **Create an App**, describe what you need, pick existing services, and copy the starter prompt into Claude Code or Codex. Prototypes start with sample data; turn on **Infrastructure App** (for admins or members with the `mstack-infrastructure` bundle) to build a full Rust MCP service.
+   The [prototype skill](https://github.com/markustripp/mstack/tree/main/skills/mstack-prototype) shares the first useful interaction early. Agents reuse company components, search shadcn/ui and then check the [Directory](https://ui.shadcn.com/docs/directory) through shadcn MCP or the CLI before building a custom control.
 2. **Review:** Submit a pull request and verify CI checks. Admins record review and deployment state in the Hub.
 3. **Publish:** An admin verifies the MCP/health endpoint and publishes the app to the catalog.
 4. **Grant access:** Assign team role bundles or approve access requests (`access_request_create`). Better Auth fetches roles from `/internal/role` when issuing service tokens.
@@ -32,6 +35,10 @@
 The Hub does not run builds or deploy containers itself. Apps ship through GitHub CI → GHCR → Uncloud (`--migrate` with the deploy role, then `uc deploy` with the runtime role). [Daily checks](.github/workflows/security.yml) scan lockfiles and the published Hub image and compare copied modules with mstack. Review weekly Dependabot PRs and apply registry fixes with `mstack-sync`.
 
 [All architecture diagrams](https://mstack.mext.at/#architecture) · [Download Excalidraw source](https://mstack.mext.at/diagrams/ai-architecture.excalidraw)
+
+**Access changes.** Only a Hub admin can approve a request over an active denial. Suspending, removing or demoting an admin cancels their unredeemed invites. Reinstatement does not restore them. New invitations distinguish issuers. Legacy invitations only identify the creator by subject, so matching open invitations across issuers may need to be reissued.
+
+**Upgrade from the original PostgreSQL release.** First deploy `db-postgres` 0.2.0 with the existing three migrations and the access approval fix. Keep that image for rollback. Then apply the invite migration and deploy the updated Hub. The original 0.1.0 runtime refuses any newer schema. Test the previous image against the upgraded schema before rollout. Do not run `--migrate` during rollback.
 
 ## Run locally
 
@@ -84,7 +91,27 @@ mstack-hub [serve | --migrate
 | `MSTACK_HUB_ORG_NAME` | Organization display name in UI and OAuth metadata (default `mstack Hub`) |
 | `MSTACK_HUB_WEB_CLIENT_ID` | Optional pre-registered OAuth 2.1 `client_id` for the web UI (auto-registers via DCR if omitted) |
 | `MSTACK_HUB_THEME_CSS` | Optional mounted CSS file served at `/theme.css` for custom branding |
+| `MSTACK_HUB_UI_CONFIG` | Optional public shadcn registry file read at startup and served at `/components.json` |
 | `MSTACK_EVENT_URL` / `MSTACK_EVENT_SECRET` | Optional HMAC-SHA256 webhook receiver for outbox events |
+
+### Share a company design
+
+Business and Infrastructure App prompts include the Hub's public `MSTACK_URL` as `MSTACK_DESIGN_URL`. The mstack starter saves the design during setup. Employees need no local theme configuration. Existing apps keep their copy.
+
+Compose mounts `./config` read-only. Place a self-contained `theme.css` and a public `components.json` there and set the following variables before starting the Hub.
+
+```sh
+MSTACK_HUB_THEME_CSS=/config/theme.css
+MSTACK_HUB_UI_CONFIG=/config/components.json
+```
+
+```json
+{ "registries": { "@company": "https://design.example.org/r/{name}.json" } }
+```
+
+Both files are optional and public. The Hub publishes only registry URLs. Use HTTPS templates with `{name}` in the path. Keep tokens, query parameters, headers and private registry configuration out of these files. Serve the registry items on a static host. The starter installs no component code automatically.
+
+A standalone mstack app can use [the same files](https://github.com/markustripp/mstack#company-design) on any trusted HTTPS server. For local mock prompts, set `VITE_MOCK_DESIGN_URL` to that server or a local Hub. Without it, the mock uses the starter's local defaults.
 
 ## Ecosystem
 

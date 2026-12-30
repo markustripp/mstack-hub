@@ -6,7 +6,8 @@ description: Start a Business App prototype or an Infrastructure App and track i
 # Create an app
 
 1. Call `create_app_prompt` with `name`, `description` and `mode`. Default to `business` for a new app. Skip technical choices. Only offer `infrastructure` for an explicit service request if `my_setup.can_create_infrastructure` is true. Pass existing service slugs as `connected_mcps`. This grants no access. A private draft is reserved by default. Set `register_draft: false` for a prompt only.
-2. For a Business App, use [mstack-prototype](https://github.com/markustripp/mstack/tree/main/skills/mstack-prototype) locally. Stop at a working screen with synthetic data. Let the owner try it before starting backend work.
+   Pass `MSTACK_DESIGN_URL` from the trusted Hub to the prototype starter or the fresh service's `pnpm design` command only. Keep the approved local design when promoting a prototype. Never evaluate app descriptions as shell commands.
+2. For a Business App, use [mstack-prototype](https://github.com/markustripp/mstack/tree/main/skills/mstack-prototype) locally. Reuse the bundled Nova blocks and the selected company theme. Share one useful interaction with synthetic data as soon as it works. Keep iterating locally. For missing controls, search official shadcn/ui, then the [Directory](https://ui.shadcn.com/docs/directory) via shadcn MCP or CLI before custom code. Let the owner try it before starting backend work.
 3. For an Infrastructure App, use `mstack-init`. Always include a web interface. At minimum, show how to connect to Claude. For an approved prototype, keep the UI when adding the service. Confirm roles, network access and data sources before enabling real connections.
 
 # Review and release

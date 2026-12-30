@@ -421,7 +421,8 @@ async fn guided_review_is_private_and_never_grants_access_or_replaces_a_live_ver
 
 #[tokio::test]
 async fn infrastructure_access_follows_bundle_assignment_and_revocation() -> Result<()> {
-    let hub = fixture().await?;
+    let mut hub = fixture().await?;
+    hub.base_url = "https://hub.example.org".into();
     let prompt = |mode: Option<&str>| {
         Parameters(
             serde_json::from_value(json!({
@@ -457,6 +458,15 @@ async fn infrastructure_access_follows_bundle_assignment_and_revocation() -> Res
     assert!(hub.my_setup(owner()).await?.0.can_create_infrastructure);
     let Json(infrastructure) = hub.create_app_prompt(owner(), service()).await?;
     assert_eq!(infrastructure.components, ["mcp", "internal-app"]);
+    for prompt in [default.prompt, infrastructure.prompt] {
+        assert!(
+            prompt
+                .lines()
+                .next()
+                .unwrap()
+                .contains("MSTACK_DESIGN_URL=https://hub.example.org")
+        );
+    }
     assert!(
         hub.create_app_prompt(caller("partner", "maker"), service())
             .await
@@ -464,5 +474,46 @@ async fn infrastructure_access_follows_bundle_assignment_and_revocation() -> Res
     );
     hub.user_bundles_set(admin(), assign(vec![])).await?;
     assert!(hub.create_app_prompt(owner(), service()).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_admin_can_approve_over_a_current_deny() -> Result<()> {
+    let hub = fixture().await?;
+    sqlx::query(
+        "INSERT INTO access_requests (id,iss,sub,app_slug,requested_role,status,created_at)
+                 VALUES ('req','local','other','offers','editor','pending','now')",
+    )
+    .execute(&hub.db)
+    .await?;
+    let _ = hub
+        .grant_set(
+            admin(),
+            Parameters(serde_json::from_value(json!({
+                "app_slug":"offers","sub":"other","effect":"deny"
+            }))?),
+        )
+        .await?;
+    let approve = |actor| {
+        hub.access_request_resolve(
+            actor,
+            Parameters(AccessRequestResolveParams {
+                request_id: "req".into(),
+                decision: "approve".into(),
+                note: String::new(),
+                expires_in_hours: None,
+            }),
+        )
+    };
+    assert!(approve(owner()).await.is_err());
+    let effect = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT effect FROM grants WHERE app_slug='offers' AND sub='other'",
+        )
+        .fetch_one(&hub.db)
+    };
+    assert_eq!(effect().await?, "deny");
+    let _ = approve(admin()).await?;
+    assert_eq!(effect().await?, "allow");
     Ok(())
 }

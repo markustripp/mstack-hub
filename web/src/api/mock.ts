@@ -789,10 +789,12 @@ export async function mockMcpCall<T = unknown>(
         })
       }
 
+      const design = import.meta.env.VITE_MOCK_DESIGN_URL
       const prompt = [
+        ...(design ? [`For this app only, set MSTACK_DESIGN_URL=${design} during mstack setup.`] : []),
         business
-          ? 'Use the mstack-prototype skill from markustripp/mstack to create a clickable local prototype. Mock all connections with sample data. No live calls, credentials, Rust build, Git changes or deployment.'
-          : 'Use mstack-init to build a Rust MCP service with company sign-in. Include a Vite and shadcn/ui web interface showing how to connect to Claude.',
+          ? "Use markustripp/mstack's mstack-prototype skill (skills/mstack-prototype/SKILL.md). Share the first useful interaction early. Use labeled sample data and local mocks only. No live services, credentials, Rust build, Git changes or deployment."
+          : 'Use mstack-init to build a Rust MCP service with company sign-in. Use the bundled mstack Nova blocks for a Vite and shadcn/ui web interface showing how to connect to Claude. Search official shadcn/ui, then the Directory via shadcn MCP or CLI before building a missing control.',
         appName, description, ...connectedMcps,
       ].join('\n')
 

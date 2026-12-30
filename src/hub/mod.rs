@@ -981,13 +981,12 @@ impl Hub {
                     }
                 }
 
-                let prompt = if mode == Some(AppMode::Business) {
+                let mut prompt = if mode == Some(AppMode::Business) {
                     let mut prompt = format!(
-                        "Use the mstack-prototype skill from markustripp/mstack (skills/mstack-prototype/SKILL.md).\n\
-                         Create a clickable local prototype for '{name}' (slug: {slug}).\nGoal: {}\n\n\
-                         Use Vite, React and shadcn/ui with synthetic data only. Mock all connections locally. \
-                         No live calls, credentials, Rust build, database, Git changes or deployment. \
-                         Show the working UI first and wait for feedback.\n",
+                        "Use markustripp/mstack's mstack-prototype skill (skills/mstack-prototype/SKILL.md). \
+                         Share the first useful interaction early. Use labeled sample data and local mocks only. \
+                         No live services, credentials, Rust build, Git changes or deployment.\n\n\
+                         {name} ({slug})\n{}\n",
                         params.description.trim()
                     );
                     for (service, slug, _) in &connected_details {
@@ -1002,6 +1001,12 @@ impl Hub {
                     }
                     prompt
                 };
+                if ordered.iter().any(|c| c == "internal-app") {
+                    prompt.insert_str(0, &format!(
+                        "For this app only, set MSTACK_DESIGN_URL={} during mstack setup.\n",
+                        self.base_url
+                    ));
+                }
                 Ok(Json(CreateAppPromptResult {
                     kind: primary_kind,
                     components: ordered,
@@ -1171,7 +1176,7 @@ impl Hub {
     }
 
     #[tool(
-        description = "Approve or deny a pending access request. Allowed for Hub admins or the app's owner (non-admin owners cannot approve their own requests). Approving automatically creates the per-user allow grant (with optional expires_in_hours)."
+        description = "Approve or deny a pending access request. Allowed for Hub admins or the app's owner (non-admin owners cannot approve their own requests or override an active denial). Approving automatically creates the per-user allow grant (with optional expires_in_hours)."
     )]
     async fn access_request_resolve(
         &self,
@@ -1223,12 +1228,13 @@ impl Hub {
                 .ok_or_else(|| refused("Access request is no longer pending."))?;
 
                 if new_status == "approved" {
-                    sqlx::query(
+                    let grant = sqlx::query(
                         "INSERT INTO grants (iss, sub, app_slug, role, effect, label, expires_at, created_at, created_by) \
                              VALUES ($1, $2, $3, $4, 'allow', $5, $6, $7, $8) \
                              ON CONFLICT (iss, sub, app_slug) DO UPDATE SET \
                                role = excluded.role, effect = 'allow', label = excluded.label, \
-                               expires_at = excluded.expires_at, created_at = excluded.created_at, created_by = excluded.created_by",
+                               expires_at = excluded.expires_at, created_at = excluded.created_at, created_by = excluded.created_by \
+                               WHERE $9 OR grants.effect <> 'deny' OR grants.expires_at::timestamptz <= CURRENT_TIMESTAMP",
                     )
                     .bind(&iss)
                     .bind(&sub)
@@ -1238,8 +1244,12 @@ impl Hub {
                     .bind(expires_at.as_deref())
                     .bind(&now_str)
                     .bind(&caller.sub)
+                    .bind(is_admin)
                     .execute(&mut *conn)
                     .await?;
+                    if grant.rows_affected() == 0 {
+                        return Err(refused("Only a Hub admin can override an active denial.").into());
+                    }
                 }
 
                 members::audit(
@@ -2248,14 +2258,13 @@ fn build_starter_prompt(
     }
 
     if has_internal_app {
+        out.push_str(&format!(
+            "{step}. **Internal App (Vite + shadcn/ui):** Use mstack-init and preserve the approved UI. Start with the bundled Nova blocks in web/src/components/mstack and semantic tokens for /theme.css. Reuse company components. Search official shadcn/ui, then https://ui.shadcn.com/docs/directory via shadcn MCP or CLI before building a missing control. Explain what '{name}' does and show Sign in before access. Use TanStack Query and the signed-in user's service-specific token. Never ship admin keys.\n"
+        ));
         if has_mcp {
-            out.push_str(&format!(
-                "{step}. **Internal App (`web/`, Vite + shadcn/ui):** In the same repo under `web/`, build a clean React + Vite + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`) + TanStack Query UI. Start with a clean landing page explaining what '{name}' does and a Sign in button; once signed in with permission, show the app UI (or for MCP-first tools, status and 1-click Claude setup instructions). UI component order: (1) official `shadcn/ui` components first (via `shadcn` MCP / CLI), (2) vetted registries from `ui.shadcn.com/docs/directory`, (3) custom component only if nothing fits or explicitly requested. Always replace any hardcoded color classes (`bg-white`, `bg-zinc-*`, `#hex`) with semantic `shadcn/ui` tokens (`bg-background`, `bg-card`, `bg-primary`, `text-muted-foreground`, `border-border`) so `/theme.css` company colors work cleanly. Serve the built SPA directly from the Rust service via `src/kit/spa.rs` (same-origin `/auth/*` OAuth 2.1 PKCE cookies) and call `/mcp` with the signed-in user's token.\n"
-            ));
+            out.push_str("Serve web/dist via src/kit/spa.rs with same-origin /auth/* (OAuth 2.1 PKCE) and /mcp. For MCP-first tools show status and Claude connection instructions.\n");
         } else {
-            out.push_str(&format!(
-                "{step}. **Internal App (Vite + shadcn/ui):** Build a clean React + Vite + Tailwind v4 + `shadcn/ui` (`--base ui-sdk`) + TanStack Query UI following the 3-step `shadcn/ui` component order (official first, then shadcn directory registries, custom last) with semantic tokens only so `/theme.css` works cleanly. Authenticate via Better Auth OAuth 2.1 + PKCE and call existing internal `mstack` MCP services using the signed-in user's access token (never store long-lived admin API keys).\n"
-            ));
+            out.push_str("Authenticate via Better Auth OAuth 2.1 + PKCE.\n");
         }
         step += 1;
     }
