@@ -36,7 +36,7 @@ The Hub does not run builds or deploy containers itself. Apps ship through GitHu
 
 [All architecture diagrams](https://mstack.mext.at/#architecture) · [Download Excalidraw source](https://mstack.mext.at/diagrams/ai-architecture.excalidraw)
 
-**Access changes.** Only a Hub admin can approve a request over an active denial. Suspending, removing or demoting an admin cancels their unredeemed invites. Reinstatement does not restore them. New invitations distinguish issuers. Legacy invitations only identify the creator by subject, so matching open invitations across issuers may need to be reissued.
+**Access changes.** Only a Hub admin can approve a request over an active denial. Suspending, removing or demoting an admin cancels their unredeemed invites. Reinstatement does not restore them. New invitations distinguish issuers. Reissue any outstanding member-created invites after upgrading. The migration cancels those legacy invites because the issuer is unknown. CLI and bootstrap invites remain valid.
 
 **Upgrade from the original PostgreSQL release.** First deploy `db-postgres` 0.2.0 with the existing three migrations and the access approval fix. Keep that image for rollback. Then apply the invite migration and deploy the updated Hub. The original 0.1.0 runtime refuses any newer schema. Test the previous image against the upgraded schema before rollout. Do not run `--migrate` during rollback.
 

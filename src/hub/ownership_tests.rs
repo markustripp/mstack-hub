@@ -560,3 +560,22 @@ async fn losing_admin_access_cancels_only_the_issuers_open_invites() -> Result<(
     assert_eq!(redeem(partner.token).await?.0.role, "admin");
     Ok(())
 }
+
+#[tokio::test]
+async fn upgrade_discards_unattributable_invites_even_when_subjects_match() -> Result<()> {
+    use crate::{MIGRATIONS, kit::db};
+    let pool = db::test_db(&MIGRATIONS[..3]).await?;
+    let mut conn = pool.acquire().await?;
+    members::upsert_member(&mut conn, "partner", "same", Role::Admin, "", "cli").await?;
+    let (_, legacy) = members::create_invite(&mut conn, Role::Admin, "", 24, "same").await?;
+    let (_, cli) = members::create_invite(&mut conn, Role::Admin, "", 24, "cli").await?;
+    db::migrate(&pool, MIGRATIONS).await?;
+    let invites = members::list_open_invites(&mut conn).await?;
+    assert_eq!(invites.len(), 1);
+    let remaining: String = sqlx::query_scalar("SELECT token_hash FROM invites")
+        .fetch_one(&mut *conn)
+        .await?;
+    assert_ne!(remaining, members::hash_token(&legacy));
+    assert_eq!(remaining, members::hash_token(&cli));
+    Ok(())
+}

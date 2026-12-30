@@ -22,9 +22,9 @@ pub const MIGRATIONS: &[&str] = &[
     // Keep invite revocation atomic for Hub, CLI and rolling upgrades. Legacy
     // invites lack an issuer, so invalidate those conservatively by subject.
     "-- backward-compatible
+    SELECT pg_advisory_xact_lock('apps'::regclass::oid::bigint);
     ALTER TABLE invites ADD COLUMN created_by_iss TEXT;
-    DELETE FROM invites i WHERE redeemed_at IS NULL AND created_by NOT IN ('cli','bootstrap')
-        AND NOT EXISTS (SELECT 1 FROM members m WHERE m.sub=i.created_by AND m.role='admin' AND NOT m.suspended);
+    DELETE FROM invites WHERE redeemed_at IS NULL AND created_by NOT IN ('cli','bootstrap');
     CREATE FUNCTION cancel_member_invites() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
         IF TG_OP='DELETE' OR NEW.suspended OR NEW.role <> 'admin' THEN
